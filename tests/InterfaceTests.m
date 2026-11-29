@@ -255,6 +255,23 @@ int main(int argc,const char*argv[]){@autoreleasepool{
         }
         ensure(showsPercent&&showsReadTime&&labelsCached,"connected wireless devices display the last successful reading and its time");
     }
+    NSDictionary *smartDrive=@{@"name":@"SSK Tech Media",@"ejectID":@42,@"smartReadAvailable":@YES};
+    for(NSNumber *width in @[@580,@748,@940]){
+        BBDriveRow *driveRow=[[BBDriveRow alloc]initWithFrame:NSMakeRect(0,0,width.doubleValue,128) record:smartDrive];
+        NSMutableArray<NSButton *> *actions=[NSMutableArray new];
+        for(NSView *view in driveRow.subviews){
+            if([view isKindOfClass:NSButton.class])[actions addObject:(NSButton*)view];
+        }
+        ensure(actions.count==2,"supported USB drives show SMART and eject actions");
+        NSButton *smart=actions.lastObject;
+        ensure([smart.accessibilityIdentifier isEqual:@"DriveReadSMART"]&&smart.enabled,"SMART button is actionable with service authorization");
+        for(NSButton *action in actions)
+            ensure(NSMinX(action.frame)>=width.doubleValue*2/3&&NSMaxX(action.frame)<width.doubleValue,"drive actions stay in the right third");
+        __block NSNumber *requestedDrive=nil;
+        driveRow.smartReadAction=^(NSNumber *mediaID){requestedDrive=mediaID;};
+        [smart performClick:nil];
+        ensure([requestedDrive isEqual:@42],"SMART action targets the selected whole media");
+    }
     NSEvent*rightClick=[NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:1 pressure:1];
     ensure([card menuForEvent:rightClick]==nil,"connected device row has no context menu");
     BOOL hasMappingLabel=NO;

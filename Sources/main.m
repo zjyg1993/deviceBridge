@@ -17,7 +17,7 @@
 
 // Retained across the DeviceBridge rename for preferences, login items and permissions.
 static NSString *const BundleID=@"local.batterybridge.agent";
-static NSString *const Version=@"1.2.0";
+static NSString *const Version=@"1.1.3";
 static NSString *BBApplicationTitle(void){return [NSString stringWithFormat:@"DeviceBridge %@",Version];}
 static NSString *const InstallPath=@"/Applications/DeviceBridge.app";
 
@@ -697,6 +697,7 @@ static NSTextField*cardLabel(NSString*text,NSRect frame,NSFont*font,NSColor*colo
 @interface BBDriveRow:NSView
 @property BOOL showsSeparator;
 @property(copy) void (^ejectAction)(NSNumber *mediaID);
+@property(copy) void (^smartReadAction)(NSNumber *mediaID);
 @property NSNumber *ejectID;
 - (instancetype)initWithFrame:(NSRect)frame record:(NSDictionary*)drive;
 @end
@@ -748,9 +749,12 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
 - (instancetype)initWithFrame:(NSRect)frame record:(NSDictionary*)drive {
     if(!(self=[super initWithFrame:frame]))return nil;
     CGFloat width=frame.size.width;
-    CGFloat metricsWidth=MIN(320,floor(width*0.56));
-    CGFloat metricsX=width-metricsWidth-62;
-    CGFloat titleWidth=MAX(1,metricsX-84);
+    CGFloat inset=16, gap=12;
+    CGFloat sectionWidth=(width-2*inset-2*gap)/3;
+    CGFloat metricsWidth=sectionWidth;
+    CGFloat metricsX=inset+sectionWidth+gap;
+    CGFloat actionsX=metricsX+sectionWidth+gap;
+    CGFloat titleWidth=MAX(1,inset+sectionWidth-72);
     NSImageView *icon=[[NSImageView alloc]initWithFrame:NSMakeRect(16,NSMidY(self.bounds)-20,40,40)];
     icon.image=[NSImage imageWithSystemSymbolName:@"internaldrive" accessibilityDescription:@"硬盘"];
     icon.imageAlignment=NSImageAlignCenter;
@@ -784,9 +788,9 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
             NSString *time=[NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:captured] dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle];
             update=[NSString stringWithFormat:@"更新于 %@",time];
         }
-    }else if([update isEqual:@"插入时已读取"]&&[drive[@"usbSnapshot"] boolValue]){
+    }else if(([update isEqual:@"插入时已读取"]||[update isEqual:@"SMART 已读取"])&&[drive[@"usbSnapshot"] boolValue]){
         NSDate *captured=[NSDate dateWithTimeIntervalSince1970:[drive[@"captured_unix"] doubleValue]];
-        update=[NSString stringWithFormat:@"插入时读取 · %@",[NSDateFormatter localizedStringFromDate:captured dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle]];
+        update=[NSString stringWithFormat:@"%@ · %@",[update isEqual:@"SMART 已读取"]?@"手动读取":@"插入时读取",[NSDateFormatter localizedStringFromDate:captured dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle]];
     }
     if(update.length){
         NSTextField *updated=cardLabel(update,NSMakeRect(72,34,titleWidth,15),[NSFont systemFontOfSize:10],NSColor.tertiaryLabelColor);
@@ -844,7 +848,11 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
     if(![drive[@"internal"] boolValue]&&ejectID){
         NSString *action=[drive[@"ejecting"] boolValue]?@"正在弹出…":@"弹出硬盘";
         NSButton *eject=[NSButton buttonWithTitle:@"弹出" target:self action:@selector(eject:)];
-        eject.frame=NSMakeRect(width-54,NSMidY(self.bounds)-14,42,28);
+        BOOL hasSMART=drive[@"smartReadAvailable"]!=nil;
+        CGFloat buttonWidth=MIN(sectionWidth,100);
+        CGFloat buttonX=actionsX+sectionWidth-buttonWidth;
+        CGFloat centerY=NSMidY(self.bounds);
+        eject.frame=NSMakeRect(buttonX,centerY-(hasSMART?30:14),buttonWidth,28);
         eject.font=[NSFont systemFontOfSize:11];
         eject.accessibilityLabel=action;
         eject.bezelStyle=NSBezelStyleRounded;
@@ -853,6 +861,16 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
         eject.accessibilityIdentifier=@"DriveEject";
         eject.toolTip=action;
         [self addSubview:eject];
+        if(hasSMART){
+            NSButton *smart=[NSButton buttonWithTitle:@"读取 SMART" target:self action:@selector(readSMART:)];
+            smart.frame=NSMakeRect(buttonX,centerY+2,buttonWidth,28);
+            smart.font=eject.font;
+            smart.bezelStyle=NSBezelStyleRounded;
+            smart.enabled=[drive[@"smartReadAvailable"] boolValue]&&eject.enabled;
+            smart.accessibilityIdentifier=@"DriveReadSMART";
+            smart.toolTip=[drive[@"smartReadAvailable"] boolValue]?@"暂时卸载硬盘，读取 SMART 后恢复挂载":@"请先授权外置硬盘 SMART";
+            [self addSubview:smart];
+        }
     }
     return self;
 }
@@ -877,6 +895,9 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
     progress.fillColor=color;
     if(fraction)progress.fraction=@(MIN(1,MAX(0,fraction.doubleValue)));
     [self addSubview:progress];
+}
+- (void)readSMART:(NSButton *)sender {
+    if(sender.enabled&&self.smartReadAction)self.smartReadAction(self.ejectID);
 }
 - (void)eject:(NSButton *)sender {
     if(sender.enabled&&self.ejectAction)self.ejectAction(self.ejectID);
@@ -1377,6 +1398,9 @@ static NSButton*button(NSString*title,id target,SEL action,NSRect frame){NSButto
             BBDriveRow *row=[[BBDriveRow alloc]initWithFrame:NSMakeRect(0,i*BBDriveRowHeight,width,BBDriveRowHeight) record:driveRows[i]];
             row.showsSeparator=i+1<driveRows.count;
             __weak BBApp *weak=self;
+            row.smartReadAction=^(NSNumber *mediaID){
+                [weak.usbSmart readSMARTForDrive:mediaID];
+            };
             row.ejectAction=^(NSNumber *mediaID){
                 [weak.usbSmart ejectDrive:mediaID completion:^(NSError *error){if(error)[weak showError:error];}];
             };

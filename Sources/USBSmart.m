@@ -12,6 +12,7 @@
 @property NSNumber *registry;
 @property NSNumber *location;
 @property NSMutableSet<NSString *> *volumes;
+@property BOOL manual;
 @end
 @implementation DBSmartCapture
 @end
@@ -151,7 +152,7 @@ static NSDictionary *DBCaptureSnapshot(NSString *helper, DBSmartCapture *capture
     NSData *decoded = DBSmartRun(helper, @[@"decode"], raw, &result);
     id response = decoded.length && result == 0 ? [NSJSONSerialization JSONObjectWithData:decoded options:0 error:nil] : nil;
     NSDictionary *snapshot = [response isKindOfClass:NSDictionary.class] && [response[@"health"] isKindOfClass:NSDictionary.class] ? response : nil;
-    *status = snapshot ? @"插入时已读取" : @"SMART 数据解析失败";
+    *status = snapshot ? (capture.manual ? @"SMART 已读取" : @"插入时已读取") : @"SMART 数据解析失败";
     return snapshot;
 }
 
@@ -164,6 +165,34 @@ static BOOL DBMountVolume(NSString *uuid) {
         [NSThread sleepForTimeInterval:0.5];
     }
     return NO;
+}
+
+static NSDictionary *DBSmartJSON(NSString *helper, NSArray<NSString *> *arguments) {
+    int result = 1;
+    NSData *data = DBSmartRun(helper, arguments, nil, &result);
+    id object = data.length && result == 0 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    return [object isKindOfClass:NSDictionary.class] ? object : nil;
+}
+
+static NSMutableSet<NSString *> *DBMountedVolumeUUIDs(NSString *helper, DBSmartCapture *target) {
+    NSDictionary *plan = DBSmartJSON(helper, @[@"probe", target.disk]);
+    NSArray *paths = plan[@"mounted_paths"];
+    if (![paths isKindOfClass:NSArray.class] || [plan[@"warnings"] count] ||
+        ![plan[@"bot_available"] boolValue] || ![plan[@"usb"][@"registry_id"] isEqual:target.registry]) return nil;
+
+    NSDictionary *inventory = DBSmartJSON(helper, @[@"inventory"]);
+    for (NSDictionary *drive in inventory[@"drives"]) {
+        if (![drive[@"id"] isEqual:target.disk] || [drive[@"internal"] boolValue]) continue;
+        NSMutableSet *volumes = [NSMutableSet new], *mounts = [NSMutableSet new];
+        for (NSDictionary *volume in drive[@"volumes"]) {
+            NSString *uuid = volume[@"uuid"], *path = volume[@"mount"];
+            if (![uuid isKindOfClass:NSString.class] || ![[NSUUID alloc] initWithUUIDString:uuid] || !path.length) return nil;
+            [volumes addObject:uuid];
+            [mounts addObject:path];
+        }
+        if ([mounts isEqualToSet:[NSSet setWithArray:paths]] && volumes.count == mounts.count) return volumes;
+    }
+    return nil;
 }
 
 static NSError *DBEjectTargetMissing(void) {
@@ -207,6 +236,7 @@ static NSError *DBEjectWholeDisk(NSString *bsdName, NSNumber *mediaID) {
 @property(nonatomic, readwrite) NSString *status;
 
 - (DADissenterRef)approveMount:(DADiskRef)disk;
+- (void)finishCapture:(DBSmartCapture *)capture snapshot:(NSDictionary *)snapshot status:(NSString *)status;
 @end
 
 static void DBInventoryChanged(DADiskRef disk, void *context) {
@@ -332,6 +362,57 @@ static NSIndexSet *DBEjectedDriveRows(NSArray<NSDictionary *> *rows,
     });
 }
 
+- (void)readSMARTForDrive:(NSNumber *)mediaID {
+    if (!_session || !_serviceReady || self.busy || !mediaID.unsignedLongLongValue) return;
+    io_service_t media = IOServiceGetMatchingService(kIOMainPortDefault, IORegistryEntryIDMatching(mediaID.unsignedLongLongValue));
+    if (!media) { [self refreshInventory]; return; }
+    DADiskRef disk = DADiskCreateFromIOMedia(kCFAllocatorDefault, _session, media);
+    DBSmartCapture *target = DBBridgeForMedia(media);
+    NSDictionary *description = disk ? CFBridgingRelease(DADiskCopyDescription(disk)) : nil;
+    if (disk) CFRelease(disk);
+    if (!target || ![description[(__bridge NSString *)kDADiskDescriptionMediaWholeKey] isEqual:@YES] ||
+        ![description[(__bridge NSString *)kDADiskDescriptionDeviceInternalKey] isEqual:@NO]) {
+        [self refreshInventory];
+        return;
+    }
+
+    target.manual = YES;
+    target.volumes = [NSMutableSet new];
+    _capture = target;
+    _statusRegistry = target.registry;
+    self.busy = YES;
+    self.status = @"正在准备读取 SMART…";
+    if (self.changed) self.changed();
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableSet *volumes = DBMountedVolumeUUIDs(self->_helper, target);
+        int result = 1;
+        if (volumes && [DBConnectedBridges()[target.location] isEqual:target.registry]) {
+            io_service_t current = IOServiceGetMatchingService(kIOMainPortDefault,
+                IOBSDNameMatching(kIOMainPortDefault, 0, target.disk.UTF8String));
+            uint64_t currentID = 0;
+            if (current) {
+                IORegistryEntryGetRegistryEntryID(current, &currentID);
+                IOObjectRelease(current);
+            }
+            if (currentID == mediaID.unsignedLongLongValue) {
+                if (volumes.count) DBSmartRun(@"/usr/sbin/diskutil", @[@"unmountDisk", target.disk], nil, &result);
+                else result = 0;
+            } else volumes = nil;
+        } else volumes = nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (volumes) target.volumes = volumes;
+            if (result == 0) {
+                self.status = @"正在读取 SMART…";
+                if (self.changed) self.changed();
+                [self readCapture:target];
+            } else {
+                NSString *status = volumes ? @"未能卸载硬盘，请关闭正在使用该盘的文件后重试" : @"无法确认硬盘和挂载卷，未执行读取";
+                [self finishCapture:target snapshot:nil status:status];
+            }
+        });
+    });
+}
+
 - (NSArray<NSDictionary *> *)drives {
     NSMutableArray *rows = [NSMutableArray new];
     for (NSDictionary *drive in _builtInAndExternalDrives) {
@@ -350,6 +431,7 @@ static NSIndexSet *DBEjectedDriveRows(NSArray<NSDictionary *> *rows,
             row[@"usbSnapshot"] = @YES;
         }
         if (hasStatus) row[@"captureStatus"] = _status;
+        if (registry && drive[@"ejectID"]) row[@"smartReadAvailable"] = @(_serviceReady);
         if (drive[@"ejectID"]) {
             row[@"ejectDisabled"] = @(self.busy);
             row[@"ejecting"] = @([drive[@"ejectID"] isEqual:_ejectingID]);
@@ -453,7 +535,7 @@ static NSIndexSet *DBEjectedDriveRows(NSArray<NSDictionary *> *rows,
     if (!target) return NULL;
     if (_capture) {
         if (![_capture.location isEqual:target.location]) return NULL;
-        [_capture.volumes addObject:volume];
+        if (!_capture.manual) [_capture.volumes addObject:volume];
     } else {
         if (!_enabled || self.busy || [_seen[target.location] isEqual:target.registry]) return NULL;
         _seen[target.location] = target.registry;
@@ -474,27 +556,32 @@ static NSIndexSet *DBEjectedDriveRows(NSArray<NSDictionary *> *rows,
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *status;
         NSDictionary *snapshot = DBCaptureSnapshot(self->_helper, capture, &status);
-        NSDictionary *connected = DBConnectedBridges();
         dispatch_async(dispatch_get_main_queue(), ^{
-            // Approve mounts before asking Disk Arbitration to retry vetoed volumes.
-            NSNumber *current = connected[capture.location];
-            if (current) self->_seen[capture.location] = current;
-            self->_statusRegistry = current ?: capture.registry;
-            NSArray *volumes = capture.volumes.allObjects;
-            self->_capture = nil;
-            self.status = @"正在恢复卷挂载…";
+            [self finishCapture:capture snapshot:snapshot status:status];
+        });
+    });
+}
+
+- (void)finishCapture:(DBSmartCapture *)capture snapshot:(NSDictionary *)snapshot status:(NSString *)status {
+    // Allow Disk Arbitration to mount again before restoring the original volumes.
+    NSNumber *current = DBConnectedBridges()[capture.location];
+    if (current) _seen[capture.location] = current;
+    _statusRegistry = current ?: capture.registry;
+    NSArray *volumes = capture.volumes.allObjects;
+    _capture = nil;
+    if (volumes.count) {
+        self.status = @"正在恢复卷挂载…";
+        if (self.changed) self.changed();
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL mounted = YES;
+        for (NSString *volume in volumes) mounted = DBMountVolume(volume) && mounted;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.busy = NO;
+            if (snapshot) self->_snapshotsByRegistry[self->_statusRegistry] = snapshot;
+            self.status = mounted ? status : [status stringByAppendingString:@"，卷未能自动挂载"];
+            [self refreshInventory];
             if (self.changed) self.changed();
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                BOOL mounted = YES;
-                for (NSString *volume in volumes) mounted = DBMountVolume(volume) && mounted;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    self.busy = NO;
-                    if (snapshot) self->_snapshotsByRegistry[self->_statusRegistry] = snapshot;
-                    self.status = mounted ? status : [status stringByAppendingString:@"，卷未能自动挂载"];
-                    [self refreshInventory];
-                    if (self.changed) self.changed();
-                });
-            });
         });
     });
 }
