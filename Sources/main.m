@@ -14,10 +14,11 @@
 #import "NativeAudioSetup.h"
 #import "DisplayDDC.h"
 #import "USBSmart.h"
+#import "Version.h"
 
 // Retained across the DeviceBridge rename for preferences, login items and permissions.
 static NSString *const BundleID=@"local.batterybridge.agent";
-static NSString *const Version=@"1.1.3";
+static NSString *const Version=@DEVICEBRIDGE_VERSION;
 static NSString *BBApplicationTitle(void){return [NSString stringWithFormat:@"DeviceBridge %@",Version];}
 static NSString *const InstallPath=@"/Applications/DeviceBridge.app";
 
@@ -417,9 +418,13 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
 }
 - (void)reconcile:(NSSet*)present interval:(NSTimeInterval)interval {
     NSTimeInterval now=NSDate.date.timeIntervalSince1970;
-    for(NSString*k in [_sources.allKeys copy]){NSDictionary*info=_known[k],*sample=_samples[k];if(!mappingEnabled(k,info[@"category"])||![present containsObject:info[@"physical"]]||sample[@"unavailable"]||!BBReadingFresh([sample[@"updated"] doubleValue],now,interval))[_sources removeObjectForKey:k];}
     for(NSString*k in _known){
-        NSDictionary*info=_known[k],*sample=_samples[k];if(!mappingEnabled(k,info[@"category"])||![present containsObject:info[@"physical"]]||sample[@"unavailable"]||!BBReadingFresh([sample[@"updated"] doubleValue],now,interval))continue;
+        NSDictionary *info=_known[k], *sample=_samples[k];
+        if(!mappingEnabled(k,info[@"category"])||![present containsObject:info[@"physical"]]||
+           sample[@"unavailable"]||!BBReadingFresh([sample[@"updated"] doubleValue],now,interval)){
+            [_sources removeObjectForKey:k];
+            continue;
+        }
         BBSource*s=_sources[k];if(s&&s.updated.timeIntervalSince1970>=[sample[@"updated"] doubleValue])continue;
         s=s?:[BBSource new];s.physical=info[@"physical"];
         if([s publish:k name:info[@"name"] category:info[@"category"] reading:sample[@"reading"]])_sources[k]=s;else _errors[info[@"physical"]]=@"电量已读取，系统电源发布失败";
@@ -430,18 +435,23 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
     IOHIDManagerRef manager=IOHIDManagerCreate(kCFAllocatorDefault,0);IOHIDManagerSetDeviceMatching(manager,NULL);
     NSSet*devices=CFBridgingRelease(IOHIDManagerCopyDevices(manager));NSMutableSet*present=[NSMutableSet new];NSMutableArray*rows=[NSMutableArray new];NSMutableSet*seen=[NSMutableSet new];
     for(id obj in devices){NSDictionary*p=property((__bridge IOHIDDeviceRef)obj);if(receiverKind(p)!=BBReceiverNone)[present addObject:physicalID(p)];}
+    NSTimeInterval interval=BBInterval([BBPreferences() objectForKey:@"ReportInterval"]);
+    NSTimeInterval sampledAt=NSDate.date.timeIntervalSince1970;
     [_lock lock];NSArray *controllers=_controllerReadings;[_lock unlock];
     for(NSDictionary *controller in controllers){
         NSString *physical=controller[@"physical"];
         if(!physical)continue;
         [present addObject:physical];
         NSString *identity=logicalID(physical,0);
-        [self remember:identity physical:physical name:controller[@"name"] category:@"Game Controller"];
-        NSDictionary *reading=controller[@"reading"];
-        if(reading)[self storeReading:reading physical:physical slot:0 name:controller[@"name"] category:@"Game Controller"];
-        else [self markReadingUnavailable:identity];
+        NSDictionary *reading=controller[@"reading"], *sample=_samples[identity];
+        if(!reading){
+            [self remember:identity physical:physical name:controller[@"name"] category:@"Game Controller"];
+            [self markReadingUnavailable:identity];
+        }else if(sample[@"unavailable"]||![sample[@"reading"] isEqual:reading]||
+                 BBQueryDue([sample[@"updated"] doubleValue],sampledAt,interval,NO,NO)){
+            [self storeReading:reading physical:physical slot:0 name:controller[@"name"] category:@"Game Controller"];
+        }
     }
-    NSTimeInterval interval=BBInterval([BBPreferences() objectForKey:@"ReportInterval"]);
     IOHIDAccessType access=IOHIDCheckAccess(kIOHIDRequestTypeListenEvent);
     [_lock lock];BOOL forced=_forcePoll;_forcePoll=NO;NSSet*targets=[_refreshTargets copy];[_refreshTargets removeAllObjects];[_lock unlock];forced=forced||(access==kIOHIDAccessTypeGranted&&_lastAccess!=access);_lastAccess=access;
     NSMutableSet*newReceivers=[present mutableCopy];[newReceivers minusSet:_previousPresent];
@@ -681,13 +691,13 @@ static void BBDrawDeviceSeparator(CGFloat width, CGFloat y) {
 }
 @end
 @protocol BBMappingTarget <NSObject>
-- (void)setDeviceMapping:(NSMenuItem*)sender;
-- (void)refreshDevice:(NSMenuItem*)sender;
+- (void)setDeviceMapping:(NSString*)identity enabled:(BOOL)enabled;
+- (void)refreshDevice:(NSString*)identity;
 - (void)permission:(id)sender;
 @end
 @interface BBDeviceRow:NSView
 @property NSDictionary*record;
-@property(weak) id<BBMappingTarget> menuTarget;
+@property(weak) id<BBMappingTarget> actionTarget;
 @property NSSwitch*mappingSwitch;
 @property NSButton*refreshButton;
 @property BOOL showsSeparator;
@@ -695,6 +705,7 @@ static void BBDrawDeviceSeparator(CGFloat width, CGFloat y) {
 @end
 static NSTextField*cardLabel(NSString*text,NSRect frame,NSFont*font,NSColor*color){NSTextField*l=[NSTextField labelWithString:text];l.frame=frame;l.font=font;l.textColor=color;l.lineBreakMode=NSLineBreakByTruncatingTail;l.maximumNumberOfLines=1;return l;}
 @interface BBDriveRow:NSView
+@property(copy) NSDictionary *record;
 @property BOOL showsSeparator;
 @property(copy) void (^ejectAction)(NSNumber *mediaID);
 @property(copy) void (^smartReadAction)(NSNumber *mediaID);
@@ -748,6 +759,7 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
 @implementation BBDriveRow
 - (instancetype)initWithFrame:(NSRect)frame record:(NSDictionary*)drive {
     if(!(self=[super initWithFrame:frame]))return nil;
+    self.record=drive;
     CGFloat width=frame.size.width;
     CGFloat inset=16, gap=12;
     CGFloat sectionWidth=(width-2*inset-2*gap)/3;
@@ -945,134 +957,15 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
 }
 - (void)performDeviceAction:(id)sender {
     if(!_refreshButton.enabled)return;
-    if([_record[@"status"] containsString:@"访问被拒绝"]){[_menuTarget permission:sender];return;}
-    NSMenuItem*item=[NSMenuItem new];item.representedObject=_record[@"identity"];
-    [_menuTarget refreshDevice:item];
+    if([_record[@"status"] containsString:@"访问被拒绝"]){[_actionTarget permission:sender];return;}
+    [_actionTarget refreshDevice:_record[@"identity"]];
 }
 - (void)mappingChanged:(NSSwitch*)sender {
-    NSMenuItem*item=[NSMenuItem new];item.representedObject=@{@"identity":_record[@"identity"]?:@"",@"enabled":@(sender.state==NSControlStateValueOn)};
-    [_menuTarget setDeviceMapping:item];
+    [_actionTarget setDeviceMapping:_record[@"identity"] enabled:sender.state==NSControlStateValueOn];
 }
 - (void)drawRect:(NSRect)dirty {
     if(_showsSeparator) BBDrawDeviceSeparator(self.bounds.size.width,0);
 }
-@end
-
-// Menu sliders keep the menu open while AppKit tracks the drag. Snapshot
-// refreshes may update availability, but must not move a thumb under the mouse.
-@interface BBMenuSlider:NSSlider
-@property BOOL dragging;
-@end
-@implementation BBMenuSlider
-- (void)mouseDown:(NSEvent*)event {_dragging=YES;@try{[super mouseDown:event];}@finally{_dragging=NO;}}
-@end
-
-// Draw the value inside a battery silhouette, keeping text legible at menu size.
-@interface BBMenuBatteryLabel:NSTextField
-@property(nonatomic) NSNumber *percent;
-@end
-@implementation BBMenuBatteryLabel
-- (void)drawRect:(NSRect)dirty {
-    NSRect body=NSMakeRect(1,3,self.bounds.size.width-5,self.bounds.size.height-6);
-    [NSColor.secondaryLabelColor setStroke];
-    NSBezierPath *outline=[NSBezierPath bezierPathWithRoundedRect:body xRadius:3 yRadius:3];outline.lineWidth=1;[outline stroke];
-    [NSColor.secondaryLabelColor setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(NSMaxX(body)+1,NSMidY(body)-3,2,6) xRadius:1 yRadius:1] fill];
-    NSRect interior=NSInsetRect(body,2,2);
-    NSRect fill=interior;fill.size.width*=MAX(0,MIN(100,_percent.doubleValue))/100.0;
-    NSBezierPath *fillPath=[NSBezierPath bezierPathWithRoundedRect:fill xRadius:1 yRadius:1];
-    [NSColor.secondaryLabelColor setFill];if(_percent&&fill.size.width>0)[fillPath fill];
-    NSDictionary *attributes=@{NSFontAttributeName:self.font,NSForegroundColorAttributeName:self.textColor};
-    NSSize size=[self.stringValue sizeWithAttributes:attributes];
-    NSPoint textOrigin=NSMakePoint(NSMidX(body)-size.width/2,NSMidY(body)-size.height/2);
-    [self.stringValue drawAtPoint:textOrigin withAttributes:attributes];
-    if(_percent&&fill.size.width>0){
-        [NSGraphicsContext saveGraphicsState];[fillPath addClip];
-        [self.stringValue drawAtPoint:textOrigin withAttributes:@{NSFontAttributeName:self.font,NSForegroundColorAttributeName:NSColor.windowBackgroundColor}];
-        [NSGraphicsContext restoreGraphicsState];
-    }
-}
-- (void)setStringValue:(NSString*)value {[super setStringValue:value];self.needsDisplay=YES;}
-- (void)setPercent:(NSNumber*)percent {_percent=percent;self.needsDisplay=YES;}
-@end
-
-@interface BBStatusDeviceView:NSView
-@property NSDictionary *record;
-@property(weak) BBDisplayController *controller;
-@property NSTextField *nameLabel;
-@property NSTextField *stateLabel;
-@property NSTextField *batteryLabel;
-@property NSArray<BBMenuSlider*> *sliders;
-@property NSArray<NSTextField*> *values;
-- (instancetype)initWithRecord:(NSDictionary*)record controller:(BBDisplayController*)controller;
-- (void)updateRecord:(NSDictionary*)record;
-@end
-@implementation BBStatusDeviceView
-- (BOOL)isFlipped {return YES;}
-- (instancetype)initWithRecord:(NSDictionary*)record controller:(BBDisplayController*)controller {
-    BOOL display=[record[@"category"] isEqual:@"Display"];
-    if((self=[super initWithFrame:NSMakeRect(0,0,432,display?96:40)])){
-        _controller=controller;
-        NSImageView *icon=[[NSImageView alloc]initWithFrame:NSMakeRect(14,10,20,20)];
-        NSString *symbol=display?@"display":([record[@"category"] isEqual:@"Keyboard"]?@"keyboard":([record[@"category"] isEqual:@"Mouse"]?@"computermouse":@"cable.connector"));
-        icon.image=[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:record[@"category"]];icon.contentTintColor=NSColor.secondaryLabelColor;[self addSubview:icon];
-        self.nameLabel=cardLabel(@"",NSMakeRect(42,9,288,20),[NSFont systemFontOfSize:13 weight:NSFontWeightMedium],NSColor.labelColor);[self addSubview:_nameLabel];
-        self.stateLabel=cardLabel(@"",NSMakeRect(42,31,288,17),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor);[self addSubview:_stateLabel];
-        if(!display){
-            _nameLabel.frame=NSMakeRect(42,9,234,20);
-            _nameLabel.lineBreakMode=NSLineBreakByTruncatingTail;
-            self.batteryLabel=[[BBMenuBatteryLabel alloc]initWithFrame:NSMakeRect(286,9,46,22)];
-            _batteryLabel.editable=NO;_batteryLabel.selectable=NO;_batteryLabel.bordered=NO;_batteryLabel.drawsBackground=NO;
-            _batteryLabel.font=[NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightMedium];_batteryLabel.textColor=NSColor.labelColor;
-            _stateLabel.frame=NSMakeRect(344,11,74,17);_stateLabel.font=[NSFont systemFontOfSize:10];_stateLabel.lineBreakMode=NSLineBreakByTruncatingTail;
-            _batteryLabel.alignment=NSTextAlignmentCenter;_batteryLabel.accessibilityIdentifier=@"MenuDeviceBattery";[self addSubview:_batteryLabel];
-        }
-        NSMutableArray *sliders=[NSMutableArray new],*values=[NSMutableArray new];
-        if(display)for(NSUInteger i=0;i<2;i++){
-            CGFloat y=37+i*28;NSString *title=i?@"音量":@"亮度";
-            [self addSubview:cardLabel(title,NSMakeRect(16,y,34,20),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor)];
-            BBMenuSlider *slider=[[BBMenuSlider alloc]initWithFrame:NSMakeRect(55,y,300,20)];slider.minValue=0;slider.maxValue=100;slider.controlSize=NSControlSizeSmall;slider.continuous=YES;slider.target=self;slider.action=@selector(changeLevel:);slider.tag=i?0x62:0x10;slider.accessibilityIdentifier=i?@"MenuDisplayVolume":@"MenuDisplayBrightness";
-            [sliders addObject:slider];[self addSubview:slider];
-            NSTextField *value=cardLabel(@"",NSMakeRect(362,y,54,20),[NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular],NSColor.labelColor);value.alignment=NSTextAlignmentRight;[values addObject:value];[self addSubview:value];
-        }
-        self.sliders=sliders;self.values=values;[self updateRecord:record];
-    }return self;
-}
-- (void)updateRecord:(NSDictionary*)record {
-    self.record=[record copy];BOOL display=[record[@"category"] isEqual:@"Display"],connected=[record[@"connected"] boolValue];
-    _nameLabel.stringValue=record[@"name"]?:@"设备";_nameLabel.toolTip=_nameLabel.stringValue;
-    if(display){_stateLabel.stringValue=@"";_stateLabel.hidden=YES;}
-    else{
-        BOOL fresh=connected&&[record[@"fresh"] boolValue]&&record[@"percent"]!=nil;
-        _stateLabel.stringValue=fresh?BBChargeStatus(record):([record[@"status"] containsString:@"访问被拒绝"]?@"需要输入监控授权":@"等待电量");
-        // Share the display value's right edge, sizing the trailing status to its text.
-        CGFloat rightEdge=416;
-        CGFloat statusWidth=ceil([_stateLabel.stringValue sizeWithAttributes:@{NSFontAttributeName:_stateLabel.font}].width)+4;
-        _stateLabel.frame=NSMakeRect(rightEdge-statusWidth,11,statusWidth,17);
-        _stateLabel.alignment=NSTextAlignmentRight;
-        _batteryLabel.frame=NSMakeRect(NSMinX(_stateLabel.frame)-12-46,9,46,22);
-        NSRect nameFrame=_nameLabel.frame;nameFrame.size.width=NSMinX(_batteryLabel.frame)-12-nameFrame.origin.x;_nameLabel.frame=nameFrame;
-        ((BBMenuBatteryLabel*)_batteryLabel).percent=fresh?record[@"percent"]:nil;
-        _batteryLabel.stringValue=fresh?[NSString stringWithFormat:@"%@%%",record[@"percent"]]:@"—";
-        _batteryLabel.accessibilityLabel=[NSString stringWithFormat:@"%@ 电量 %@",_nameLabel.stringValue,fresh?_batteryLabel.stringValue:@"未知"];
-    }
-    _stateLabel.toolTip=record[@"status"];self.toolTip=record[@"status"];
-    for(NSUInteger i=0;i<_sliders.count;i++){
-        BBMenuSlider *slider=_sliders[i];NSString *feature=i?@"volume":@"brightness";
-        slider.enabled=BBDisplayControlAvailable(record,(uint8_t)slider.tag);
-        slider.accessibilityLabel=[NSString stringWithFormat:@"%@%@",_nameLabel.stringValue,i?@"音量":@"亮度"];
-        if(!slider.dragging){slider.doubleValue=[record[feature][@"percent"] doubleValue];_values[i].stringValue=slider.enabled?[NSString stringWithFormat:@"%.0f%%",slider.doubleValue]:@"不可用";}
-        if(!slider.enabled)_values[i].stringValue=@"不可用";
-        slider.toolTip=slider.enabled?slider.accessibilityLabel:(record[[feature stringByAppendingString:@"Error"]]?:record[@"status"]?:@"此控制不可用");
-    }
-}
-- (void)changeLevel:(BBMenuSlider*)sender {
-    uint8_t code=(uint8_t)sender.tag;
-    if(!sender.enabled||!BBDisplayControlAvailable(_record,code)||!_controller)return;
-    _values[code==0x62?1:0].stringValue=[NSString stringWithFormat:@"%.0f%%",sender.doubleValue];
-    [_controller setPercent:sender.doubleValue code:code identity:_record[@"identity"]];
-}
-- (NSMenu*)menuForEvent:(NSEvent*)event {return nil;}
 @end
 
 @interface BBApp:NSObject<NSApplicationDelegate,NSMenuDelegate,NSWindowDelegate,BBMappingTarget>
@@ -1093,7 +986,6 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
 @property NSTextField*smartHeading;
 @property NSTimeInterval disksRefreshedAt;
 @property NSButton*authorizeButton;
-@property NSString*devicesSignature;
 @property NSTextField*heading;
 @property NSPopUpButton*intervalPicker;
 @property NSSwitch*autoStartSwitch;
@@ -1251,32 +1143,19 @@ static NSButton*button(NSString*title,id target,SEL action,NSRect frame){NSButto
         [menu addItem:[self menuItem:@"授权外置硬盘 SMART…" action:@selector(enableUSBSmart) value:nil]];
     NSMenuItem*quit=[self menuItem:@"退出程序" action:@selector(quit:) value:nil];quit.keyEquivalent=@"q";[menu addItem:quit];
 }
-- (void)toggleMapping:(NSMenuItem*)sender {
-    NSString*identity=sender.representedObject;if(!identity)return;
-    NSString *category=nil;
-    for(NSDictionary *row in [_engine status])if([row[@"identity"] isEqual:identity]){category=row[@"category"];break;}
-    NSMutableDictionary*choices=[[BBPreferences() dictionaryForKey:@"MappedDevices"] mutableCopy]?:[NSMutableDictionary new];choices[identity]=@(!mappingEnabled(identity,category));[BBPreferences() setObject:choices forKey:@"MappedDevices"];[_engine settingsChanged];
+- (void)setDeviceMapping:(NSString*)identity enabled:(BOOL)enabled {
+    if(!identity.length)return;
+    NSMutableDictionary *choices=[[BBPreferences() dictionaryForKey:@"MappedDevices"] mutableCopy]?:[NSMutableDictionary new];
+    choices[identity]=@(enabled);
+    [BBPreferences() setObject:choices forKey:@"MappedDevices"];
+    [_engine settingsChanged];
+    [self refresh];
 }
-- (void)setDeviceMapping:(NSMenuItem*)sender {
-    NSDictionary*value=sender.representedObject;NSString*identity=value[@"identity"];if(!identity.length)return;
-    NSMutableDictionary*choices=[[BBPreferences() dictionaryForKey:@"MappedDevices"] mutableCopy]?:[NSMutableDictionary new];choices[identity]=@([value[@"enabled"] boolValue]);[BBPreferences() setObject:choices forKey:@"MappedDevices"];[_engine settingsChanged];_devicesSignature=nil;[self refresh];
-}
-- (void)refreshDevice:(NSMenuItem*)sender {NSString*identity=sender.representedObject;[_engine refreshIdentity:identity];}
-- (void)openOfficialDriver:(NSMenuItem*)sender {
-    NSString*physical=[sender.representedObject objectForKey:@"physical"];NSString*url=[physical hasPrefix:@"046d:"]?@"https://ghub.logitechg.com.cn/":([physical hasPrefix:@"3837:"]?@"https://www.mchose.com.cn/":([physical hasPrefix:@"a8a5:2255:"]?@"https://xunshe.yjx2012.com/?productName=USB%20Receiver":nil));
-    if(url&&!BBTestingUI)[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:url]];
-}
-- (void)showDeviceInfo:(NSMenuItem*)sender {
-    NSDictionary*r=sender.representedObject;NSAlert*a=[NSAlert new];a.messageText=r[@"name"]?:@"设备信息";
-    NSString*updated=r[@"updated"]?[NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:[r[@"updated"] doubleValue]] dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle]:@"尚未读取";
-    a.informativeText=[NSString stringWithFormat:@"类型：%@\n连接：%@\n电量：%@\n充电状态：%@\n更新：%@\n系统映射：%@\n\n%@",[r[@"category"] isEqual:@"Keyboard"]?@"键盘":([r[@"category"] isEqual:@"Mouse"]?@"鼠标":@"USB 设备"),[r[@"connected"] boolValue]?@"接收器在线":@"未连接",r[@"percent"]?[NSString stringWithFormat:@"%@%%%@",r[@"percent"],[r[@"fresh"] boolValue]?@"":@"（上次读数）"]:@"未获取",BBChargeStatus(r),updated,mappingEnabled(r[@"identity"]?:@"",r[@"category"])?@"开启":@"关闭",r[@"status"]?:@""];
-    [NSApp activateIgnoringOtherApps:YES];[a runModal];
-}
+- (void)refreshDevice:(NSString*)identity {[_engine refreshIdentity:identity];}
 - (void)pickInterval:(NSPopUpButton*)sender {[self changeInterval:sender.selectedItem];}
 - (void)changeInterval:(NSMenuItem*)sender {[BBPreferences() setObject:@(BBInterval(sender.representedObject)) forKey:@"ReportInterval"];[_engine kick];[self refresh];}
-- (void)toggleAutoStart:(NSSwitch*)sender {NSMenuItem*item=[NSMenuItem new];item.representedObject=@(sender.state==NSControlStateValueOn);[self setAutoStart:item];}
-- (void)setAutoStart:(NSMenuItem*)sender {
-    BOOL requested=[sender.representedObject boolValue];
+- (void)toggleAutoStart:(NSSwitch*)sender {
+    BOOL requested=sender.state==NSControlStateValueOn;
     if(BBTestingUI){[BBPreferences() setBool:requested forKey:@"AutoStartEnabled"];[self refresh];return;}
     SMAppService*service=SMAppService.mainAppService;BOOL currently=service.status==SMAppServiceStatusEnabled||service.status==SMAppServiceStatusRequiresApproval;
     if(requested==currently){[BBPreferences() setBool:requested forKey:@"AutoStartEnabled"];[self refresh];return;}NSError*e=nil;
@@ -1329,7 +1208,7 @@ static NSButton*button(NSString*title,id target,SEL action,NSRect frame){NSButto
     if(notification.object==_window)[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 }
 - (void)applicationDidBecomeActive:(NSNotification*)notification {[_displays refreshMediaKeyAuthorization];[self refresh];}
-- (void)windowDidResize:(NSNotification*)notification {if(!_devicesScroll)return;_devicesSignature=nil;[self refresh];}
+- (void)windowDidResize:(NSNotification*)notification {if(_devicesScroll)[self refresh];}
 - (void)showWindow {
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [self buildWindow];
@@ -1357,56 +1236,67 @@ static NSButton*button(NSString*title,id target,SEL action,NSRect frame){NSButto
     BOOL denied=NO;for(NSDictionary*r in rows)denied=denied||([r[@"connected"] boolValue]&&[r[@"status"] containsString:@"访问被拒绝"]);
     _authorizeButton.hidden=!denied;_authorizeButton.title=@"授权读取…";_authorizeButton.action=@selector(permission:);
     _authorizeButton.toolTip=@"授权读取设备电量";
-    for(NSView *view in _displayGroup.subviews){
-        if ([view isKindOfClass:BBDisplayRow.class]) {
-            BBDisplayRow *row = (BBDisplayRow *)view;
-            if (row.isTrackingBrightness || row.isEditingPercent) {
-                for(NSDictionary *display in displayRows)
-                    if([display[@"identity"] isEqual:row.record[@"identity"]])return;
-            }
-        }
-    }
     NSTimeInterval now=NSDate.date.timeIntervalSince1970;
     if(now-_disksRefreshedAt>=interval){_disksRefreshedAt=now;[_usbSmart refreshInventory];}
-    NSArray *driveRows=_usbSmart.drives?:@[];
-    NSString*signature=[NSString stringWithFormat:@"%@:%@:%ld",rows,driveRows,(long)(now/120)];if([signature isEqual:_devicesSignature])return;_devicesSignature=signature;
+
     NSPoint origin=_devicesScroll.contentView.bounds.origin;
     _devicesScroll.autohidesScrollers=NO;[_devicesScroll tile];
     CGFloat documentWidth=MAX(1,_devicesScroll.contentSize.width),width=MAX(1,documentWidth-48),y=100;
-    NSArray *groups=@[_displayGroup,_wirelessGroup],*headings=@[_displayHeading,_wirelessHeading],*sections=@[displayRows,wirelessRows];
-    for(NSUInteger section=0;section<sections.count;section++){
-        BBFlippedView *group=groups[section];NSTextField *heading=headings[section];NSArray *items=sections[section];
-        heading.frame=NSMakeRect(26,y,MAX(1,width-4),20);y+=32;
-        CGFloat groupHeight=items.count?items.count*96:64;
+    NSArray<BBFlippedView*> *groups=_smartGroup?@[_displayGroup,_wirelessGroup,_smartGroup]:@[_displayGroup,_wirelessGroup];
+    NSArray<NSTextField*> *headings=_smartGroup?@[_displayHeading,_wirelessHeading,_smartHeading]:@[_displayHeading,_wirelessHeading];
+    NSArray *sections=@[displayRows,wirelessRows,_usbSmart.drives?:@[]];
+    NSArray *emptyMessages=@[@"暂无显示器",@"未发现无线设备",@"未发现硬盘"];
+    for(NSUInteger section=0;section<groups.count;section++){
+        BBFlippedView *group=groups[section];
+        NSArray<NSDictionary*> *items=sections[section];
+        headings[section].frame=NSMakeRect(26,y,MAX(1,width-4),20);y+=32;
+        CGFloat rowHeight=section==2?BBDriveRowHeight:96;
+        CGFloat groupHeight=items.count?items.count*rowHeight:64;
         group.frame=NSMakeRect(24,y,width,groupHeight);group.groupHeight=groupHeight;
-        for(NSView *view in group.subviews.copy)[view removeFromSuperview];
-        if(!items.count)[group addSubview:cardLabel(section?@"未发现无线设备":@"暂无显示器",NSMakeRect(16,22,MAX(1,width-32),20),[NSFont systemFontOfSize:12],NSColor.secondaryLabelColor)];
-        for(NSUInteger i=0;i<items.count;i++){
-            NSRect frame=NSMakeRect(0,i*96,width,96);
-            if(section==0){BBDisplayRow *row=[[BBDisplayRow alloc]initWithFrame:frame record:items[i]];row.controller=_displays;row.showsSeparator=i+1<items.count;[group addSubview:row];}
-            else{BBDeviceRow *row=[[BBDeviceRow alloc]initWithFrame:frame record:items[i]];row.menuTarget=self;row.showsSeparator=i+1<items.count;[group addSubview:row];}
+        NSArray<NSView*> *previous=group.subviews;
+        NSUInteger count=MAX(1,items.count);
+        for(NSUInteger i=count;i<previous.count;i++)[previous[i] removeFromSuperview];
+        for(NSUInteger i=0;i<count;i++){
+            NSView *old=i<previous.count?previous[i]:nil;
+            NSView *view=nil;
+            if(!items.count){
+                if([old isKindOfClass:NSTextField.class]){
+                    old.frame=NSMakeRect(16,22,MAX(1,width-32),20);
+                    continue;
+                }
+                view=cardLabel(emptyMessages[section],NSMakeRect(16,22,MAX(1,width-32),20),[NSFont systemFontOfSize:12],NSColor.secondaryLabelColor);
+            }else{
+                NSDictionary *item=items[i];
+                NSRect frame=NSMakeRect(0,i*rowHeight,width,rowHeight);
+                BOOL separator=i+1<items.count;
+                if(section==0){
+                    BBDisplayRow *row=[old isKindOfClass:BBDisplayRow.class]?(BBDisplayRow*)old:nil;
+                    BOOL sameController=row.controller==_displays;
+                    if(sameController&&[row.record[@"identity"] isEqual:item[@"identity"]]&&(row.isTrackingBrightness||row.isEditingPercent))continue;
+                    if(sameController&&[row.record isEqual:item]&&NSEqualRects(row.frame,frame)&&row.showsSeparator==separator)continue;
+                    row=[[BBDisplayRow alloc]initWithFrame:frame record:item];
+                    row.controller=_displays;row.showsSeparator=separator;view=row;
+                }else if(section==1){
+                    BBDeviceRow *row=[old isKindOfClass:BBDeviceRow.class]?(BBDeviceRow*)old:nil;
+                    if([row.record isEqual:item]&&NSEqualRects(row.frame,frame)&&row.showsSeparator==separator)continue;
+                    row=[[BBDeviceRow alloc]initWithFrame:frame record:item];
+                    row.actionTarget=self;row.showsSeparator=separator;view=row;
+                }else{
+                    BBDriveRow *row=[old isKindOfClass:BBDriveRow.class]?(BBDriveRow*)old:nil;
+                    if([row.record isEqual:item]&&NSEqualRects(row.frame,frame)&&row.showsSeparator==separator)continue;
+                    row=[[BBDriveRow alloc]initWithFrame:frame record:item];
+                    row.showsSeparator=separator;
+                    __weak BBApp *weak=self;
+                    row.smartReadAction=^(NSNumber *mediaID){[weak.usbSmart readSMARTForDrive:mediaID];};
+                    row.ejectAction=^(NSNumber *mediaID){
+                        [weak.usbSmart ejectDrive:mediaID completion:^(NSError *error){if(error)[weak showError:error];}];
+                    };
+                    view=row;
+                }
+            }
+            if(old)[group replaceSubview:old with:view];else [group addSubview:view];
         }
-        [group setNeedsDisplay:YES];y+=groupHeight+28;
-    }
-    if(_smartGroup){
-        _smartHeading.frame=NSMakeRect(26,y,MAX(1,width-4),20);y+=32;
-        CGFloat height=driveRows.count?driveRows.count*BBDriveRowHeight:64;
-        _smartGroup.frame=NSMakeRect(24,y,width,height);_smartGroup.groupHeight=height;
-        for(NSView *view in _smartGroup.subviews.copy)[view removeFromSuperview];
-        if(!driveRows.count)[_smartGroup addSubview:cardLabel(@"未发现硬盘",NSMakeRect(16,22,MAX(1,width-32),20),[NSFont systemFontOfSize:12],NSColor.secondaryLabelColor)];
-        for(NSUInteger i=0;i<driveRows.count;i++){
-            BBDriveRow *row=[[BBDriveRow alloc]initWithFrame:NSMakeRect(0,i*BBDriveRowHeight,width,BBDriveRowHeight) record:driveRows[i]];
-            row.showsSeparator=i+1<driveRows.count;
-            __weak BBApp *weak=self;
-            row.smartReadAction=^(NSNumber *mediaID){
-                [weak.usbSmart readSMARTForDrive:mediaID];
-            };
-            row.ejectAction=^(NSNumber *mediaID){
-                [weak.usbSmart ejectDrive:mediaID completion:^(NSError *error){if(error)[weak showError:error];}];
-            };
-            [_smartGroup addSubview:row];
-        }
-        [_smartGroup setNeedsDisplay:YES];y+=height+28;
+        y+=groupHeight+28;
     }
     _generalHeading.frame=NSMakeRect(26,y,MAX(1,width-4),20);y+=32;
     _settingsGroup.frame=NSMakeRect(24,y,width,116);y+=140;
@@ -1437,7 +1327,6 @@ static NSButton*button(NSString*title,id target,SEL action,NSRect frame){NSButto
     [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"]];
 }
 - (void)rescan:(id)sender {[_engine kick];[_displays refreshControls];[_usbSmart refreshInventory];}
-- (void)login:(id)sender {if(!BBTestingUI)[SMAppService openSystemSettingsLoginItems];}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
     if(_usbSmart.busy)return NSTerminateCancel;
     if(BBTestingUI||!_displays||_terminationReady)return NSTerminateNow;

@@ -3,27 +3,9 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     process::{Command, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     thread,
     time::{Duration, Instant},
 };
-
-#[derive(Clone, Default)]
-pub struct Control(Arc<AtomicBool>);
-impl Control {
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-    pub fn check(&self) -> Result<()> {
-        if self.0.load(Ordering::Relaxed) {
-            bail!("Operation cancelled")
-        }
-        Ok(())
-    }
-}
 
 pub struct Output {
     pub code: i32,
@@ -42,40 +24,26 @@ impl Output {
     }
 }
 
-/// Argument arrays only. Output goes to owned temp files, avoiding pipe deadlocks.
-pub fn run(
-    executable: &str,
-    args: &[&str],
-    timeout: Duration,
-    control: &Control,
-) -> Result<Output> {
-    run_impl(executable, args, timeout, control, None)
-}
-
 /// Bounded private file-backed stdin; the child cannot block on a full stdin pipe.
 pub fn run_input(
     executable: &str,
     args: &[&str],
     timeout: Duration,
-    control: &Control,
     input: &[u8],
 ) -> Result<Output> {
     anyhow::ensure!(input.len() <= 32 * 1024, "Subprocess input too large");
-    control.check()?;
     let mut file = tempfile::tempfile()?;
     file.write_all(input)?;
     file.seek(SeekFrom::Start(0))?;
-    run_impl(executable, args, timeout, control, Some(file))
+    run_impl(executable, args, timeout, Some(file))
 }
 
 fn run_impl(
     executable: &str,
     args: &[&str],
     timeout: Duration,
-    control: &Control,
     input: Option<File>,
 ) -> Result<Output> {
-    control.check()?;
     let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
     let mut child = Command::new(executable)
@@ -99,17 +67,10 @@ fn run_impl(
                 return Err(error.into());
             }
         }
-        let check = control.check().and_then(|()| {
-            if start.elapsed() >= timeout {
-                bail!("Timed out: {executable}")
-            } else {
-                Ok(())
-            }
-        });
-        if let Err(error) = check {
+        if start.elapsed() >= timeout {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(error);
+            bail!("Timed out: {executable}");
         }
         thread::sleep(Duration::from_millis(100));
     };
@@ -128,14 +89,5 @@ fn run_impl(
 }
 
 pub fn quick(executable: &str, args: &[&str]) -> Result<Output> {
-    run(
-        executable,
-        args,
-        Duration::from_secs(40),
-        &Control::default(),
-    )
-}
-
-pub fn read_json_file(path: &std::path::Path) -> Result<serde_json::Value> {
-    Ok(serde_json::from_reader(File::open(path)?)?)
+    run_impl(executable, args, Duration::from_secs(40), None)
 }

@@ -1,12 +1,11 @@
-use crate::command::{self, Control};
+use crate::command;
 use anyhow::{Context, Result, bail};
 use plist::{Dictionary, Value};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
     io::Cursor,
-    path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -34,9 +33,6 @@ pub struct Health {
     pub raw: BTreeMap<String, f64>,
 }
 impl Health {
-    pub fn remaining_life_estimate(&self) -> Option<f64> {
-        self.percentage_used.map(|used| (100.0 - used).max(0.0))
-    }
     pub fn parse(info: &Dictionary) -> Self {
         let empty = Dictionary::new();
         let values = info
@@ -286,54 +282,9 @@ fn physical_used(disk: &Dictionary, apfs: &Dictionary, volumes: &[Volume]) -> Op
     }
     total
 }
-pub fn verify_volume(volume: &Volume, control: &Control) -> Result<String> {
-    let current = info(&volume.id)?;
-    if flag(&current, "WholeDisk") != Some(false)
-        || text(&current, "MountPoint") != Some(&volume.mount)
-        || volume
-            .uuid
-            .as_deref()
-            .is_none_or(|uuid| text(&current, "VolumeUUID") != Some(uuid))
-    {
-        bail!("Volume identity changed. Refresh drives and select it again.")
-    }
-    Ok(command::run(
-        "/usr/sbin/diskutil",
-        &["verifyVolume", &volume.id],
-        Duration::from_secs(3600),
-        control,
-    )?
-    .success()?
-    .text())
-}
-pub fn smartctl_path() -> Option<&'static str> {
-    [
-        "/opt/homebrew/sbin/smartctl",
-        "/opt/homebrew/bin/smartctl",
-        "/usr/local/sbin/smartctl",
-        "/usr/local/bin/smartctl",
-    ]
-    .into_iter()
-    .find(|p| Path::new(p).is_file())
-}
-pub fn extended_smart(id: &str, control: &Control) -> Result<String> {
-    Ok(serde_json::to_string_pretty(&crate::smart::diagnose(
-        id, control,
-    )?)?)
-}
 pub fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
-}
-pub fn bytes(n: u64) -> String {
-    let mut value = n as f64;
-    for unit in ["B", "KB", "MB", "GB", "TB", "PB"] {
-        if value < 1000.0 || unit == "PB" {
-            return format!("{value:.1} {unit}");
-        }
-        value /= 1000.0;
-    }
-    unreachable!()
 }

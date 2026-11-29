@@ -1,6 +1,6 @@
 //! Decode a captured USB snapshot offline. Never runs as administrator or opens a disk.
 use crate::{
-    command::{self, Control},
+    command,
     disks::Health,
     smart,
     usb_sat::{AtaHealth, RawCapture},
@@ -8,7 +8,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap, fs, io::Read, os::unix::fs::OpenOptionsExt, path::Path, time::Duration,
+    collections::BTreeMap, time::Duration,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -34,69 +34,6 @@ pub struct AtaAttribute {
     pub threshold: Option<u8>,
     pub raw: String,
 }
-impl Snapshot {
-    pub fn age(&self, now: u64) -> String {
-        let seconds = now.saturating_sub(self.captured_unix);
-        match seconds {
-            0..60 => format!("{seconds}s ago"),
-            60..3600 => format!("{}m ago", seconds / 60),
-            3600..86400 => format!("{}h ago", seconds / 3600),
-            _ => format!("{}d ago", seconds / 86400),
-        }
-    }
-    pub fn captured_at(&self) -> String {
-        let Ok(time) = libc::time_t::try_from(self.captured_unix) else {
-            return self.captured_unix.to_string();
-        };
-        let mut tm = unsafe { std::mem::zeroed::<libc::tm>() };
-        if unsafe { libc::gmtime_r(&time, &mut tm) }.is_null() {
-            return self.captured_unix.to_string();
-        }
-        format!(
-            "{:04}-{:02}-{:02} {:02}:{:02} UTC",
-            tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday,
-            tm.tm_hour,
-            tm.tm_min
-        )
-    }
-    pub fn label(&self) -> String {
-        format!(
-            "SMART snapshot · {} · {} · {} · not live",
-            self.model,
-            self.captured_at(),
-            self.age(crate::disks::unix_now())
-        )
-    }
-    pub fn threshold_counts(&self) -> (usize, usize) {
-        self.ata_attributes
-            .iter()
-            .filter_map(|a| a.normalized.zip(a.threshold))
-            .filter(|(_, threshold)| *threshold > 0)
-            .fold((0, 0), |(checked, failed), (value, threshold)| {
-                (checked + 1, failed + usize::from(value <= threshold))
-            })
-    }
-}
-pub fn load(path: &Path) -> Result<RawCapture> {
-    let mut f = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    ensure!(
-        f.metadata()?.is_file() && f.metadata()?.len() <= 64 * 1024,
-        "Invalid capture file"
-    );
-    let mut data = Vec::new();
-    Read::by_ref(&mut f)
-        .take(64 * 1024 + 1)
-        .read_to_end(&mut data)?;
-    ensure!(data.len() <= 64 * 1024, "Capture file too large");
-    let report: RawCapture = serde_json::from_slice(&data)?;
-    report.validate()?;
-    Ok(report)
-}
 /// Transcend's Windows SSD Scope derives SATA health as
 /// `(Max_Erase_Count_of_Spec - Average_Erase_Count) / Max_Erase_Count_of_Spec`.
 /// The same ratio is reported here as percentage used (it may exceed 100).
@@ -106,7 +43,7 @@ pub fn erase_count_wear(raw: &BTreeMap<String, f64>) -> Option<f64> {
     let rated = *raw.get("Max_Erase_Count_of_Spec")?;
     (rated > 0.0 && average >= 0.0).then(|| (average / rated * 100.0).min(255.0))
 }
-pub fn decode(report: &RawCapture, control: &Control) -> Result<Snapshot> {
+pub fn decode(report: &RawCapture) -> Result<Snapshot> {
     ensure!(
         unsafe { libc::geteuid() } != 0,
         "Decode captures as a regular user, after USB access is restored"
@@ -118,7 +55,6 @@ pub fn decode(report: &RawCapture, control: &Control) -> Result<Snapshot> {
         helper.to_str().context("Invalid helper path")?,
         &["-j", "-i", "-A", "-H", "-"],
         Duration::from_secs(20),
-        control,
         replay.as_bytes(),
     )?;
     ensure!(

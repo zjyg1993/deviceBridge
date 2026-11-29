@@ -82,18 +82,6 @@ pub struct UsbBridge {
     pub driver: String,
     pub ata_smart_exposed: bool,
 }
-impl UsbBridge {
-    pub fn label(&self) -> String {
-        if (self.vendor_id, self.product_id) == (0x0bda, 0x9201) {
-            "Realtek RTL9201 · USB → SATA".into()
-        } else {
-            format!("USB {:04x}:{:04x}", self.vendor_id, self.product_id)
-        }
-    }
-    pub fn usb_id(&self) -> String {
-        format!("{:04x}:{:04x}", self.vendor_id, self.product_id)
-    }
-}
 #[derive(Clone, Debug, Serialize)]
 pub struct Counters {
     pub registry_id: u64,

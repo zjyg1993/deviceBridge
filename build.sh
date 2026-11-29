@@ -16,9 +16,13 @@ clang -fobjc-arc -fblocks -O2 -Wall -Wextra -Wno-unused-parameter \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework CoreAudio -framework ApplicationServices -framework DiskArbitration -framework GameController \
   "${project_dir}/Sources/USBSmart.m" "${project_dir}/Sources/NativeAudioSetup.m" "${project_dir}/Sources/NativeProxyAudio.m" "${project_dir}/Sources/main.m" "${project_dir}/Sources/Protocol.m" "${project_dir}/Sources/Policy.m" "${project_dir}/Sources/NativeBrightnessBridge.m" "${project_dir}/Sources/Display.m" "${project_dir}/Sources/DisplayDDC.m" \
   -o "${bundle_dir}/Contents/MacOS/DeviceBridge"
-python3 - "${bundle_dir}/Contents/Info.plist" <<'PY'
-import plistlib,sys
-p={'CFBundleIdentifier':'local.batterybridge.agent','CFBundleName':'DeviceBridge','CFBundleDisplayName':'DeviceBridge','CFBundleExecutable':'DeviceBridge','CFBundlePackageType':'APPL','CFBundleShortVersionString':'1.1.3','CFBundleVersion':'57','LSMinimumSystemVersion':'13.0','LSUIElement':True,'GCSupportsControllerUserInteraction':True,'GCSupportedGameControllers':[{'ProfileName':'ExtendedGamepad'}],'CFBundleIconFile':'AppIcon','NSHighResolutionCapable':True,'NSHumanReadableCopyright':'DeviceBridge'}
+python3 - "${bundle_dir}/Contents/Info.plist" "${project_dir}/Sources/Version.h" <<'PY'
+import plistlib,re,sys
+from pathlib import Path
+header=Path(sys.argv[2]).read_text()
+version=re.search(r'^#define DEVICEBRIDGE_VERSION "([^"]+)"$',header,re.M).group(1)
+build=re.search(r'^#define DEVICEBRIDGE_BUILD ([0-9]+)$',header,re.M).group(1)
+p={'CFBundleIdentifier':'local.batterybridge.agent','CFBundleName':'DeviceBridge','CFBundleDisplayName':'DeviceBridge','CFBundleExecutable':'DeviceBridge','CFBundlePackageType':'APPL','CFBundleShortVersionString':version,'CFBundleVersion':build,'LSMinimumSystemVersion':'13.0','LSUIElement':True,'GCSupportsControllerUserInteraction':True,'GCSupportedGameControllers':[{'ProfileName':'ExtendedGamepad'}],'CFBundleIconFile':'AppIcon','NSHighResolutionCapable':True,'NSHumanReadableCopyright':'DeviceBridge'}
 with open(sys.argv[1],'wb') as f:plistlib.dump(p,f)
 PY
 icon_work="${output_dir}/icon-work"

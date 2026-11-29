@@ -237,9 +237,14 @@ int main(int argc,const char*argv[]){@autoreleasepool{
     app.engine.snapshot=fixtures;[app menuNeedsUpdate:app.statusMenu];
     ensure(app.statusMenu.numberOfItems==2,"wireless reconnection does not add menu entries");
     NSMenuItem*three=[NSMenuItem new];three.representedObject=@10800;[app changeInterval:three];ensure(BBInterval([BBPreferences() objectForKey:@"ReportInterval"])==10800,"interval menu saves three hours");
-    NSMenuItem*mapping=[NSMenuItem new];mapping.representedObject=@"test.mouse";[app toggleMapping:mapping];ensure(mappingEnabled(@"test.mouse",@"Mouse"),"mapping can be enabled");[app toggleMapping:mapping];ensure(!mappingEnabled(@"test.mouse",@"Mouse"),"mapping can be disabled");
+
     ensure(![app applicationShouldTerminateAfterLastWindowClosed:NSApp],"closing window does not terminate app");
-    BBDeviceRow*card=[[BBDeviceRow alloc]initWithFrame:NSMakeRect(0,0,640,96) record:fixtures[0]];card.menuTarget=app;
+    BBDeviceRow*card=[[BBDeviceRow alloc]initWithFrame:NSMakeRect(0,0,640,96) record:fixtures[0]];card.actionTarget=app;
+    for(NSNumber *enabled in @[@YES,@NO]){
+        card.mappingSwitch.state=enabled.boolValue?NSControlStateValueOn:NSControlStateValueOff;
+        [card.mappingSwitch sendAction:card.mappingSwitch.action to:card.mappingSwitch.target];
+        ensure(mappingEnabled(@"test.mouse",@"Mouse")==enabled.boolValue,"device switch updates mapping preference");
+    }
     for(NSString *category in @[@"Mouse",@"Game Controller"]){
         NSMutableDictionary *cached=[fixtures[0] mutableCopy];
         cached[@"category"]=category;
@@ -281,7 +286,7 @@ int main(int argc,const char*argv[]){@autoreleasepool{
     }
     ensure(hasMappingLabel,"mapping label uses requested wording");
     app.engine.forcePoll=NO;
-    BBDeviceRow*unknown=[[BBDeviceRow alloc]initWithFrame:NSMakeRect(0,0,640,96) record:@{@"name":@"Unknown",@"connected":@YES,@"selectable":@NO}];unknown.menuTarget=app;
+    BBDeviceRow*unknown=[[BBDeviceRow alloc]initWithFrame:NSMakeRect(0,0,640,96) record:@{@"name":@"Unknown",@"connected":@YES,@"selectable":@NO}];unknown.actionTarget=app;
     [card performDeviceAction:card.refreshButton];
     ensure([app.engine.refreshTargets containsObject:@"test.mouse"]&&app.engine.refreshTargets.count==1,"row refresh button targets its own device");
     ensure(!unknown.refreshButton.enabled,"unsupported row disables refresh");
@@ -324,7 +329,7 @@ int main(int argc,const char*argv[]){@autoreleasepool{
     offlineDisplay[@"connected"]=@NO;
     offlineDisplay[@"identity"]=@"display:disconnected";
     [app.displays setValue:@[offlineDisplay,displayFixture] forKey:@"snapshot"];
-    app.devicesSignature=nil;[app refresh];
+    [app refresh];
     ensure(app.displayGroup.subviews.count==1&&
            [((BBDisplayRow *)app.displayGroup.subviews.firstObject).record[@"identity"] isEqual:@"display:test"],
            "disconnected display rows are hidden");
@@ -376,6 +381,15 @@ int main(int argc,const char*argv[]){@autoreleasepool{
     NSMutableDictionary *olderReading=[displayFixture mutableCopy];olderReading[@"brightness"]=@{@"percent":@60};
     [app.displays setValue:@[olderReading] forKey:@"snapshot"];[app refresh];
     ensure(app.displayGroup.subviews.firstObject==trackingRow&&brightnessSlider.intValue==85,"refresh preserves the slider while the mouse is tracking");
+    NSView *previousMouse=app.wirelessGroup.subviews.firstObject;
+    NSView *previousKeyboard=app.wirelessGroup.subviews.lastObject;
+    NSMutableDictionary *newMouseReading=[fixtures[0] mutableCopy];
+    newMouseReading[@"percent"]=@93;
+    app.engine.snapshot=@[newMouseReading,fixtures[1]];
+    [app refresh];
+    ensure(app.displayGroup.subviews.firstObject==trackingRow&&app.wirelessGroup.subviews.firstObject!=previousMouse&&
+           app.wirelessGroup.subviews.lastObject==previousKeyboard,"a changed battery row updates independently while a display slider is tracked");
+    app.engine.snapshot=fixtures;
     [brightnessSlider setValue:@NO forKey:@"tracking"];[app refresh];
     BBDisplayRow *rebuiltRow=(BBDisplayRow*)app.displayGroup.subviews.firstObject;
     ensure(rebuiltRow!=trackingRow&&rebuiltRow.brightnessSlider.intValue==85&&[[[rebuiltRow valueForKey:@"brightnessValueLabel"] stringValue] isEqual:@"85%"],"rebuilt row shows the latest goal over the older readback");
@@ -390,7 +404,6 @@ int main(int argc,const char*argv[]){@autoreleasepool{
         ensure(field.isEditable && [app.window makeFirstResponder:field], "available percent field accepts keyboard focus");
         NSTextView *editor = (NSTextView *)field.currentEditor;
         [editor insertText:@"37" replacementRange:NSMakeRange(0, editor.string.length)];
-        app.devicesSignature = nil;
         [app refresh];
         ensure(app.displayGroup.subviews.firstObject == editableRow && [editor.string isEqual:@"37"], "refresh preserves the in-progress percentage");
         [editor insertNewline:nil];
@@ -417,7 +430,7 @@ int main(int argc,const char*argv[]){@autoreleasepool{
     for(NSNumber*legacy in @[@YES,@NO]){
         app.devicesScroll.scrollerStyle=legacy.boolValue?NSScrollerStyleLegacy:NSScrollerStyleOverlay;
         for(NSValue*size in @[[NSValue valueWithSize:NSMakeSize(560,420)],[NSValue valueWithSize:NSMakeSize(900,620)]]){
-            [app.window setContentSize:size.sizeValue];app.devicesSignature=nil;[app refresh];
+            [app.window setContentSize:size.sizeValue];[app refresh];
             for(NSView*row in [app.displayGroup.subviews arrayByAddingObjectsFromArray:app.wirelessGroup.subviews]){
                 ensure(row.frame.size.height==96,"display and wireless rows share the same height");
                 for(NSView*control in row.subviews){
@@ -428,7 +441,7 @@ int main(int argc,const char*argv[]){@autoreleasepool{
             }
         }
     }
-    app.displays=nil;app.devicesSignature=nil;[app refresh];
+    app.displays=nil;[app refresh];
     for(NSView *view in app.devicesView.subviews)if([view isKindOfClass:NSButton.class]){
         NSString *title=[(NSButton*)view title];
         ensure(![title containsString:@"系统音量"]&&![title containsString:@"手动安装"],"main window has no manual audio installation buttons");
@@ -438,7 +451,7 @@ int main(int argc,const char*argv[]){@autoreleasepool{
     for(NSNumber*legacy in @[@YES,@NO]){
         app.devicesScroll.scrollerStyle=legacy.boolValue?NSScrollerStyleLegacy:NSScrollerStyleOverlay;
         for(NSValue*size in @[[NSValue valueWithSize:NSMakeSize(560,420)],[NSValue valueWithSize:NSMakeSize(660,330)],[NSValue valueWithSize:NSMakeSize(900,620)],[NSValue valueWithSize:NSMakeSize(1400,700)]]){
-            [app.window setContentSize:size.sizeValue];app.devicesSignature=nil;[app refresh];
+            [app.window setContentSize:size.sizeValue];[app refresh];
             CGFloat available=app.devicesScroll.contentSize.width;
             ensure(NSMinY(app.generalHeading.frame)-NSMaxY(app.wirelessGroup.frame)==28,
                    "general settings follow the wireless device list with the standard section gap");
@@ -458,11 +471,11 @@ int main(int argc,const char*argv[]){@autoreleasepool{
             ensure(NSMinY(app.displayHeading.frame)<NSMinY(app.devicesScroll.documentVisibleRect),"display heading scrolls away with the page");
         }
     }
-    app.engine.snapshot=fixtures;[app.window setContentSize:NSMakeSize(660,330)];app.devicesSignature=nil;[app refresh];
+    app.engine.snapshot=fixtures;[app.window setContentSize:NSMakeSize(660,330)];[app refresh];
     NSDictionary*deniedMouse=@{@"name":@"YJX",@"identity":@"test.yjx",@"connected":@YES,@"selectable":@YES,@"status":@"设备访问被拒绝 0xe00002e2"};
-    app.engine.snapshot=@[fixtures[1],deniedMouse];app.devicesSignature=nil;[app refresh];
+    app.engine.snapshot=@[fixtures[1],deniedMouse];[app refresh];
     ensure(!app.authorizeButton.hidden,"a readable keyboard must not hide the mouse permission action");
-    BBDeviceRow*deniedCard=[[BBDeviceRow alloc]initWithFrame:NSMakeRect(0,0,640,96) record:deniedMouse];deniedCard.menuTarget=app;
+    BBDeviceRow*deniedCard=[[BBDeviceRow alloc]initWithFrame:NSMakeRect(0,0,640,96) record:deniedMouse];deniedCard.actionTarget=app;
     ensure(deniedCard.refreshButton.enabled&&[deniedCard.refreshButton.toolTip isEqual:@"授权读取此设备电量"],"denied device retains its direct authorization button");
     // Exercise the device-response -> macOS publication path, not just labels.
     uint8_t chargingFrame[]={0xf0,0x30,0xa5,0x95,0x2e,1,1,1,78,1};
@@ -482,7 +495,7 @@ int main(int argc,const char*argv[]){@autoreleasepool{
     ensure(![BBPowerDetails(@"test.yjx",@"YJX",@"Mouse",contradictory)[@"Is Charged"] boolValue],"macOS never receives charging and charged simultaneously");
     if(argc>1){
         BBPermissionDisplayController *permissionDisplays=[BBPermissionDisplayController new];app.displays=permissionDisplays;[app.displays setValue:@[displayFixture] forKey:@"snapshot"];
-        app.engine.snapshot=fixtures;[app.window setContentSize:NSMakeSize(660,600)];app.devicesSignature=nil;[app refresh];
+        app.engine.snapshot=fixtures;[app.window setContentSize:NSMakeSize(660,600)];[app refresh];
         if(argc>2)app.window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
         NSView*root=app.devicesView;
         NSBitmapImageRep*rep=[[NSBitmapImageRep alloc]initWithBitmapDataPlanes:NULL pixelsWide:(NSInteger)(root.bounds.size.width*2) pixelsHigh:(NSInteger)(root.bounds.size.height*2) bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];rep.size=root.bounds.size;

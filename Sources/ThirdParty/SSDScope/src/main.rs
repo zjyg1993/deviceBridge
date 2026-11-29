@@ -43,7 +43,7 @@ fn run() -> Result<()> {
             io::stdin().take(65537).read_to_end(&mut input)?;
             ensure!(input.len() <= 65536, "Capture is too large");
             let raw = serde_json::from_slice(&input)?;
-            let snapshot = usb_report::decode(&raw, &command::Control::default())?;
+            let snapshot = usb_report::decode(&raw)?;
             println!("{}", serde_json::to_string(&snapshot)?);
         }
         _ => bail!("Expected inventory, probe DISK, capture DISK REGISTRY, or decode"),

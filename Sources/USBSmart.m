@@ -450,10 +450,8 @@ static NSIndexSet *DBEjectedDriveRows(NSArray<NSDictionary *> *rows,
         self->_inventoryLoading = YES;
         NSUInteger generation = self->_inventoryGeneration;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            int result = 1;
-            NSData *data = DBSmartRun(self->_helper, @[@"inventory"], nil, &result);
-            id response = data.length && result == 0 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-            NSArray *drives = [response isKindOfClass:NSDictionary.class] && [response[@"drives"] isKindOfClass:NSArray.class] ? response[@"drives"] : nil;
+            NSDictionary *response = DBSmartJSON(self->_helper, @[@"inventory"]);
+            NSArray *drives = [response[@"drives"] isKindOfClass:NSArray.class] ? response[@"drives"] : nil;
             NSMutableArray *rows = [NSMutableArray new];
             for (NSDictionary *drive in drives) {
                 NSMutableDictionary *row = [drive mutableCopy];

@@ -1,0 +1,4 @@
+#pragma once
+
+#define DEVICEBRIDGE_VERSION "1.1.4"
+#define DEVICEBRIDGE_BUILD 58
