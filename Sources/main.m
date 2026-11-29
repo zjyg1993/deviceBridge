@@ -17,7 +17,7 @@
 
 // Retained across the DeviceBridge rename for preferences, login items and permissions.
 static NSString *const BundleID=@"local.batterybridge.agent";
-static NSString *const Version=@"1.0.0";
+static NSString *const Version=@"1.2.0";
 static NSString *BBApplicationTitle(void){return [NSString stringWithFormat:@"DeviceBridge %@",Version];}
 static NSString *const InstallPath=@"/Applications/DeviceBridge.app";
 
@@ -298,6 +298,8 @@ static NSString *BBChargeStatus(NSDictionary*record){
 - (void)dealloc {if(_handle){int(*release)(void*)=dlsym(RTLD_DEFAULT,"IOPSReleasePowerSource");if(release)release(_handle);}}
 @end
 
+static const NSTimeInterval BBReceiverRetryInterval = 30;
+
 @interface BBEngine:NSObject
 @property NSMutableDictionary<NSString*,BBSource*> *sources;
 @property NSMutableDictionary<NSString*,NSDictionary*> *samples;
@@ -316,6 +318,7 @@ static NSString *BBChargeStatus(NSDictionary*record){
 @property NSMutableSet<NSString*>*refreshTargets;
 @property BOOL diagnostic;
 @property NSTimeInterval lastQuery;
+@property NSMutableDictionary<NSString*,NSNumber*> *receiverRetries;
 @property IOHIDAccessType lastAccess;
 - (void)scan;
 - (void)run;
@@ -381,7 +384,7 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
     return readings;
 }
 @implementation BBEngine
-- (instancetype)init {if((self=[super init])){_sources=[NSMutableDictionary new];_samples=[NSMutableDictionary new];_known=[[BBPreferences() dictionaryForKey:@"KnownDevices"] mutableCopy]?:[NSMutableDictionary new];_errors=[NSMutableDictionary new];_listeners=[NSMutableDictionary new];_yjxDiagnostics=[NSMutableDictionary new];_offlineReceivers=[NSMutableSet new];_snapshot=@[];_previousPresent=[NSSet set];_lock=[NSLock new];_forcePoll=YES;_refreshTargets=[NSMutableSet new];_lastAccess=IOHIDCheckAccess(kIOHIDRequestTypeListenEvent);}return self;}
+- (instancetype)init {if((self=[super init])){_sources=[NSMutableDictionary new];_samples=[NSMutableDictionary new];_known=[[BBPreferences() dictionaryForKey:@"KnownDevices"] mutableCopy]?:[NSMutableDictionary new];_errors=[NSMutableDictionary new];_listeners=[NSMutableDictionary new];_yjxDiagnostics=[NSMutableDictionary new];_offlineReceivers=[NSMutableSet new];_snapshot=@[];_previousPresent=[NSSet set];_lock=[NSLock new];_forcePoll=YES;_refreshTargets=[NSMutableSet new];_receiverRetries=[NSMutableDictionary new];_lastAccess=IOHIDCheckAccess(kIOHIDRequestTypeListenEvent);}return self;}
 - (NSArray*)status {[_lock lock];NSArray*r=[_snapshot copy];[_lock unlock];return r;}
 - (void)kick {[_lock lock];_urgent=YES;_forcePoll=YES;[_lock unlock];}
 - (void)settingsChanged {[_lock lock];_urgent=YES;[_lock unlock];}
@@ -403,11 +406,20 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
     NSString*identity=logicalID(physical,slot);[self remember:identity physical:physical name:name category:category];
     _samples[identity]=@{@"reading":reading,@"updated":@([NSDate.date timeIntervalSince1970])};
 }
+- (void)markReadingUnavailable:(NSString*)identity {
+    NSDictionary *sample=_samples[identity];
+    if(sample && !sample[@"unavailable"]){
+        NSMutableDictionary *cached=[sample mutableCopy];
+        cached[@"unavailable"]=@YES;
+        _samples[identity]=cached;
+    }
+    [_sources removeObjectForKey:identity];
+}
 - (void)reconcile:(NSSet*)present interval:(NSTimeInterval)interval {
     NSTimeInterval now=NSDate.date.timeIntervalSince1970;
-    for(NSString*k in [_sources.allKeys copy]){NSDictionary*info=_known[k],*sample=_samples[k];if(!mappingEnabled(k,info[@"category"])||![present containsObject:info[@"physical"]]||!BBReadingFresh([sample[@"updated"] doubleValue],now,interval))[_sources removeObjectForKey:k];}
+    for(NSString*k in [_sources.allKeys copy]){NSDictionary*info=_known[k],*sample=_samples[k];if(!mappingEnabled(k,info[@"category"])||![present containsObject:info[@"physical"]]||sample[@"unavailable"]||!BBReadingFresh([sample[@"updated"] doubleValue],now,interval))[_sources removeObjectForKey:k];}
     for(NSString*k in _known){
-        NSDictionary*info=_known[k],*sample=_samples[k];if(!mappingEnabled(k,info[@"category"])||![present containsObject:info[@"physical"]]||!BBReadingFresh([sample[@"updated"] doubleValue],now,interval))continue;
+        NSDictionary*info=_known[k],*sample=_samples[k];if(!mappingEnabled(k,info[@"category"])||![present containsObject:info[@"physical"]]||sample[@"unavailable"]||!BBReadingFresh([sample[@"updated"] doubleValue],now,interval))continue;
         BBSource*s=_sources[k];if(s&&s.updated.timeIntervalSince1970>=[sample[@"updated"] doubleValue])continue;
         s=s?:[BBSource new];s.physical=info[@"physical"];
         if([s publish:k name:info[@"name"] category:info[@"category"] reading:sample[@"reading"]])_sources[k]=s;else _errors[info[@"physical"]]=@"电量已读取，系统电源发布失败";
@@ -427,7 +439,7 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
         [self remember:identity physical:physical name:controller[@"name"] category:@"Game Controller"];
         NSDictionary *reading=controller[@"reading"];
         if(reading)[self storeReading:reading physical:physical slot:0 name:controller[@"name"] category:@"Game Controller"];
-        else [_samples removeObjectForKey:identity];
+        else [self markReadingUnavailable:identity];
     }
     NSTimeInterval interval=BBInterval([BBPreferences() objectForKey:@"ReportInterval"]);
     IOHIDAccessType access=IOHIDCheckAccess(kIOHIDRequestTypeListenEvent);
@@ -437,6 +449,8 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
     for(NSString*k in [_samples.allKeys copy])if(![present containsObject:_known[k][@"physical"]])[_samples removeObjectForKey:k];
     for(NSString*k in [_listeners.allKeys copy])if(![present containsObject:k])[_listeners removeObjectForKey:k];
     [_offlineReceivers intersectSet:present];
+    for(NSString *physical in [_receiverRetries.allKeys copy])
+        if(![present containsObject:physical])[_receiverRetries removeObjectForKey:physical];
     _previousPresent=[present copy];NSTimeInterval queryStarted=NSDate.date.timeIntervalSince1970;
     BOOL due=BBQueryDue(_lastQuery,queryStarted,interval,forced,newReceivers.count>0);
     if(due)_lastQuery=queryStarted;
@@ -456,6 +470,10 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
         if(qhw)[self remember:logicalID(physical,0) physical:physical name:name category:@"Keyboard"];
         if(aulaF75||aulaSC580)[self remember:logicalID(physical,0) physical:physical name:name category:aulaF75?@"Keyboard":@"Mouse"];
         BOOL targeted=NO;for(NSString*identity in targets)if([identity hasPrefix:[NSString stringWithFormat:@"local.batterybridge.%@.",physical]]){targeted=YES;break;}
+        NSNumber *retryAt=_receiverRetries[physical];
+        BOOL retry=retryAt&&NSProcessInfo.processInfo.systemUptime>=retryAt.doubleValue;
+        BOOL query=due||targeted||retry;
+        BOOL failed=NO;
         if(yjx){
             if(!_yjxDiagnostics[physical])_yjxDiagnostics[physical]=[NSMutableDictionary new];
             NSMutableDictionary*health=_yjxDiagnostics[physical];
@@ -463,7 +481,7 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
             BBChannel*listener=_listeners[physical];
             if(!listener){
                 listener=[[BBChannel alloc]initWithDevice:dev];
-                if(![listener open]){health[@"openError"]=errorText(listener.lastError);_errors[physical]=[NSString stringWithFormat:@"设备访问被拒绝 %@；请检查输入监控权限",errorText(listener.lastError)];continue;}
+                if(![listener open]){if(query){[self markReadingUnavailable:logicalID(physical,0)];_receiverRetries[physical]=@(NSProcessInfo.processInfo.systemUptime+BBReceiverRetryInterval);}health[@"openError"]=errorText(listener.lastError);_errors[physical]=[NSString stringWithFormat:@"设备访问被拒绝 %@；请检查输入监控权限",errorText(listener.lastError)];continue;}
                 health[@"openError"]=@"0x00000000";
                 __weak BBEngine*weakSelf=self;
                 listener.inputHandler=^(NSDictionary*f){
@@ -482,7 +500,7 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
                 };
                 _listeners[physical]=listener;
             }
-            if(due||targeted){
+            if(query){
                 [listener exchange:0xf0 payload:BBYJXOnlineQuery() matching:^BOOL(NSDictionary*f){
                     NSData*d=f[@"data"];const uint8_t*b=d.bytes;NSUInteger offset=(d.length&&b[0]==[f[@"id"] intValue])?1:0;
                     return d.length>offset&&b[offset]==0xed;
@@ -494,14 +512,22 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
                     health[@"lastQueryError"]=errorText(listener.lastError);health[@"lastQueryTime"]=@(NSDate.date.timeIntervalSince1970);
                 }
                 if(reading)[_errors removeObjectForKey:physical];
-                else _errors[physical]=[NSString stringWithFormat:@"接口已打开，未收到有效 0x30 电量回复（%@）；请唤醒设备或关闭占用接收器的网页驱动",errorText(listener.lastError)];
+                else {
+                    [self markReadingUnavailable:logicalID(physical,0)];
+                    _errors[physical]=[NSString stringWithFormat:@"接口已打开，未收到有效 0x30 电量回复（%@）；请唤醒设备或关闭占用接收器的网页驱动",errorText(listener.lastError)];
+                }
+                _receiverRetries[physical]=reading?nil:@(NSProcessInfo.processInfo.systemUptime+BBReceiverRetryInterval);
             }
             continue;
         }
-        if(!due&&!targeted)continue;
+        if(!query)continue;
         BBChannel*c=[[BBChannel alloc]initWithDevice:dev];
         if(![c open]){
-            if(profile){NSString*identity=logicalID(physical,0);[_samples removeObjectForKey:identity];[_sources removeObjectForKey:identity];}
+            for(uint8_t slot=0;slot<=(kind==BBReceiverLogitech?6:0);slot++){
+                NSString *identity=logicalID(physical,slot);
+                if(due||retry||[targets containsObject:identity])[self markReadingUnavailable:identity];
+            }
+            _receiverRetries[physical]=@(NSProcessInfo.processInfo.systemUptime+BBReceiverRetryInterval);
             _errors[physical]=[NSString stringWithFormat:@"设备访问被拒绝 %@；请检查输入监控权限",errorText(c.lastError)];continue;
         }
         if(profile){
@@ -533,7 +559,10 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
                     NSNumber *online=nil;
                     reading=BBCompxBattery(c,&online);
                     if(online.boolValue)[_offlineReceivers removeObject:physical];
-                    else if(online)[_offlineReceivers addObject:physical];
+                    else if(online){
+                        [_offlineReceivers addObject:physical];
+                        [_samples removeObjectForKey:logicalID(physical,0)];
+                    }
                     if(!reading)break; // Never use a receiver's cached percentage while offline.
                 }else if(kind==BBReceiverMchose){
                     uint8_t rid=[profile[@"reportID"] intValue];
@@ -548,11 +577,7 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
                 if(!reading&&attempt<2)CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.1,false);
             }
             if(reading){[self storeReading:reading physical:physical slot:0 name:name category:profile[@"category"]];[_errors removeObjectForKey:physical];}
-            else {
-                // A sleeping/off receiver must not keep publishing its last reading.
-                NSString*identity=logicalID(physical,0);[_samples removeObjectForKey:identity];[_sources removeObjectForKey:identity];
-                _errors[physical]=[NSString stringWithFormat:@"预览适配：未收到有效电量（%@）；请确认 2.4G 模式、唤醒设备后刷新",(c.lastError?errorText(c.lastError):@"回复格式不匹配")];
-            }
+            else _errors[physical]=[NSString stringWithFormat:@"预览适配：未收到有效电量（%@）；请确认 2.4G 模式、唤醒设备后刷新",(c.lastError?errorText(c.lastError):@"回复格式不匹配")];
         }else if(aulaF75||aulaSC580){
             __block NSDictionary*reading=nil;
             for(int attempt=0;attempt<2&&!reading;attempt++){
@@ -561,11 +586,8 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
                 if(!reading&&attempt==0)CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.2,false);
             }
             if(reading[@"percent"]){[self storeReading:reading physical:physical slot:0 name:name category:aulaF75?@"Keyboard":@"Mouse"];[_errors removeObjectForKey:physical];}
-            else if(reading){
-                // Never retain/publish a previous percentage after a cable-mode reply.
-                NSString*identity=logicalID(physical,0);[_samples removeObjectForKey:identity];[_sources removeObjectForKey:identity];
-                _errors[physical]=@"设备已连接充电线，接收器不提供真实百分比；切回 2.4G 后刷新";
-            }else _errors[physical]=[NSString stringWithFormat:@"未收到有效电量（%@）；请切到 2.4G、唤醒设备并关闭其他驱动",errorText(c.lastError)];
+            else if(reading)_errors[physical]=@"设备已连接充电线，接收器不提供真实百分比；切回 2.4G 后刷新";
+            else _errors[physical]=[NSString stringWithFormat:@"未收到有效电量（%@）；请切到 2.4G、唤醒设备并关闭其他驱动",errorText(c.lastError)];
         }else if(qhw){
             uint8_t seq=arc4random_uniform(256);__block NSDictionary*reading=nil;
             [c exchange:0x4d payload:BBQHWQuery(seq) matching:^BOOL(NSDictionary*f){reading=BBQHWDecode(f[@"data"],[f[@"id"] intValue],seq);return reading!=nil;}];
@@ -574,13 +596,28 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
         }else{
             BOOL found=NO;
             for(uint8_t slot=1;slot<=6&&!self.stopping;slot++){
-                if(!due&&![targets containsObject:logicalID(physical,slot)])continue;
-                NSDictionary*reading=BBLogitechBattery(c,slot);if(!reading)continue;
-                NSDictionary*info=logitechName(c,slot,featureIndex(c,slot,0x0005).unsignedCharValue);if(![info[@"name"] length]||[info[@"category"] isEqual:@"Unknown"]){_errors[physical]=@"已读到电量，设备名称或类型尚未确认";continue;}
+                NSString *identity=logicalID(physical,slot);
+                if(!due&&!(retry&&_known[identity])&&![targets containsObject:identity])continue;
+                NSDictionary *reading=BBLogitechBattery(c,slot);
+                NSDictionary *info=reading?logitechName(c,slot,featureIndex(c,slot,0x0005).unsignedCharValue):nil;
+                if(![info[@"name"] length]||[info[@"category"] isEqual:@"Unknown"]){
+                    if(_known[identity]){
+                        [self markReadingUnavailable:identity];
+                        failed=YES;
+                    }
+                    if(reading)_errors[physical]=@"已读到电量，设备名称或类型尚未确认";
+                    continue;
+                }
                 [self storeReading:reading physical:physical slot:slot name:info[@"name"] category:info[@"category"]];found=YES;
             }
             if(found)[_errors removeObjectForKey:physical];else if(!_errors[physical])_errors[physical]=@"未找到支持的电量回复；可能休眠或协议尚未适配";
         }
+        if(kind!=BBReceiverLogitech && _errors[physical]){
+            [self markReadingUnavailable:logicalID(physical,0)];
+            failed=YES;
+        }
+        if(failed)_receiverRetries[physical]=@(NSProcessInfo.processInfo.systemUptime+BBReceiverRetryInterval);
+        else if(due||retry||kind!=BBReceiverLogitech)[_receiverRetries removeObjectForKey:physical];
     }
     // Querying can take seconds. Reconcile a second time to honour selection changes made during a query.
     connected=[present mutableCopy];
@@ -591,8 +628,8 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
     for(NSString*k in [[_known allKeys] sortedArrayUsingSelector:@selector(compare:)]){
         NSDictionary*info=_known[k],*sample=_samples[k];NSString*physical=info[@"physical"];
         if(![connected containsObject:physical])continue;
-        BOOL selected=mappingEnabled(k,info[@"category"]);BOOL fresh=BBReadingFresh([sample[@"updated"] doubleValue],now,interval);BOOL published=_sources[k]!=nil;
-        NSString*state=published?@"已映射到系统电量":(fresh?(selected?@"等待系统接收":@"已读取，未选择映射"):(sample?@"上次电量已过期":@"等待有效电量"));
+        BOOL selected=mappingEnabled(k,info[@"category"]);BOOL fresh=!sample[@"unavailable"]&&BBReadingFresh([sample[@"updated"] doubleValue],now,interval);BOOL published=_sources[k]!=nil;
+        NSString*state=published?@"已映射到系统电量":(fresh?(selected?@"等待系统接收":@"已读取，未选择映射"):(sample?@"显示上次读取的电量":@"等待有效电量"));
         if(_errors[physical])state=[state stringByAppendingFormat:@"；%@",_errors[physical]];
         NSMutableDictionary*row=[info mutableCopy];row[@"selectable"]=@YES;row[@"mapped"]=@(selected);row[@"connected"]=@YES;row[@"status"]=state;row[@"published"]=@(published);
         if(sample){row[@"updated"]=sample[@"updated"];row[@"percent"]=sample[@"reading"][@"percent"];row[@"fresh"]=@(fresh);row[@"charging"]=sample[@"reading"][@"charging"]?:(BBGameControllerCategory(info[@"category"])?nil:@NO);row[@"full"]=sample[@"reading"][@"full"]?:@NO;row[@"approximate"]=sample[@"reading"][@"approximate"];}
@@ -854,6 +891,7 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
     if((self=[super initWithFrame:frame])){
         self.record=[r copy];
         BOOL connected=[r[@"connected"] boolValue];BOOL needsPermission=[r[@"status"] containsString:@"访问被拒绝"];BOOL fresh=[r[@"fresh"] boolValue];NSTimeInterval updated=[r[@"updated"] doubleValue];
+        BOOL cached=connected&&!fresh&&r[@"percent"]!=nil;
         CGFloat w=frame.size.width;
         BOOL supported=[r[@"selectable"] boolValue]&&[r[@"identity"] length]>0;
         BOOL controller=BBGameControllerCategory(r[@"category"]);
@@ -865,8 +903,8 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
         if(connected){
             if(needsPermission)connection=@"需要输入监控授权";
             else if(controller&&fresh)connection=@"蓝牙已连接";
-            else if(controller)connection=@"蓝牙已连接 · 等待电量";
-            else connection=fresh?@"已连接":@"接收器在线 · 等待电量";
+            else if(controller)connection=cached?@"蓝牙已连接":@"蓝牙已连接 · 等待电量";
+            else connection=fresh?@"已连接":(cached?@"接收器在线":@"接收器在线 · 等待电量");
         }
         NSColor*stateColor=connected&&needsPermission?NSColor.systemOrangeColor:NSColor.secondaryLabelColor;
 
@@ -875,9 +913,9 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
         NSMutableAttributedString *statusText=[[NSMutableAttributedString alloc]initWithString:connection attributes:@{NSFontAttributeName:status.font,NSForegroundColorAttributeName:stateColor}];
         [statusText appendAttributedString:[[NSAttributedString alloc]initWithString:[@"  " stringByAppendingString:time] attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:10],NSForegroundColorAttributeName:NSColor.tertiaryLabelColor}]];
         status.attributedStringValue=statusText;status.toolTip=[NSString stringWithFormat:@"%@  %@",connection,time];[self addSubview:status];
-        NSString*percent=(connected&&fresh&&r[@"percent"])?[NSString stringWithFormat:@"%@%%",r[@"percent"]]:@"—";
-        NSTextField*battery=cardLabel(percent,NSMakeRect(w-248,48,80,26),[NSFont monospacedDigitSystemFontOfSize:20 weight:NSFontWeightRegular],connected?NSColor.labelColor:NSColor.secondaryLabelColor);battery.alignment=NSTextAlignmentRight;[self addSubview:battery];
-        NSTextField*charge=cardLabel(BBChargeStatus(r),NSMakeRect(w-268,27,100,16),[NSFont systemFontOfSize:10],connected&&fresh&&[r[@"charging"] boolValue]?NSColor.systemGreenColor:NSColor.secondaryLabelColor);charge.alignment=NSTextAlignmentRight;charge.accessibilityIdentifier=@"DeviceChargingStatus";[self addSubview:charge];
+        NSString*percent=(connected&&r[@"percent"])?[NSString stringWithFormat:@"%@%%",r[@"percent"]]:@"—";
+        NSTextField*battery=cardLabel(percent,NSMakeRect(w-248,48,80,26),[NSFont monospacedDigitSystemFontOfSize:20 weight:NSFontWeightRegular],connected&&!cached?NSColor.labelColor:NSColor.secondaryLabelColor);battery.alignment=NSTextAlignmentRight;[self addSubview:battery];
+        NSTextField*charge=cardLabel(cached?@"上次读数":BBChargeStatus(r),NSMakeRect(w-268,27,100,16),[NSFont systemFontOfSize:10],connected&&fresh&&[r[@"charging"] boolValue]?NSColor.systemGreenColor:NSColor.secondaryLabelColor);charge.alignment=NSTextAlignmentRight;charge.accessibilityIdentifier=@"DeviceChargingStatus";[self addSubview:charge];
         NSTextField*mapLabel=cardLabel(@"映射",NSMakeRect(w-116,60,64,15),[NSFont systemFontOfSize:10],NSColor.secondaryLabelColor);mapLabel.alignment=NSTextAlignmentCenter;[self addSubview:mapLabel];
         self.mappingSwitch=[[NSSwitch alloc]initWithFrame:NSMakeRect(w-106,29,44,24)];_mappingSwitch.controlSize=NSControlSizeSmall;_mappingSwitch.target=self;_mappingSwitch.action=@selector(mappingChanged:);_mappingSwitch.state=supported&&mappingEnabled(r[@"identity"],r[@"category"])?NSControlStateValueOn:NSControlStateValueOff;_mappingSwitch.enabled=supported;_mappingSwitch.accessibilityLabel=[NSString stringWithFormat:@"%@的电量映射到mac系统",r[@"name"]?:@"设备"];[self addSubview:_mappingSwitch];
         self.refreshButton=[NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:needsPermission?@"lock.open":@"arrow.clockwise" accessibilityDescription:needsPermission?@"授权读取":@"刷新此设备"] target:self action:@selector(performDeviceAction:)];_refreshButton.frame=NSMakeRect(w-50,33,30,28);_refreshButton.bezelStyle=NSBezelStyleRounded;_refreshButton.enabled=connected&&(supported||needsPermission);_refreshButton.toolTip=needsPermission?@"授权读取此设备电量":@"刷新此设备电量";_refreshButton.accessibilityIdentifier=@"DeviceRefresh";[self addSubview:_refreshButton];

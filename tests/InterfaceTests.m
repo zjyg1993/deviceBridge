@@ -240,6 +240,21 @@ int main(int argc,const char*argv[]){@autoreleasepool{
     NSMenuItem*mapping=[NSMenuItem new];mapping.representedObject=@"test.mouse";[app toggleMapping:mapping];ensure(mappingEnabled(@"test.mouse",@"Mouse"),"mapping can be enabled");[app toggleMapping:mapping];ensure(!mappingEnabled(@"test.mouse",@"Mouse"),"mapping can be disabled");
     ensure(![app applicationShouldTerminateAfterLastWindowClosed:NSApp],"closing window does not terminate app");
     BBDeviceRow*card=[[BBDeviceRow alloc]initWithFrame:NSMakeRect(0,0,640,96) record:fixtures[0]];card.menuTarget=app;
+    for(NSString *category in @[@"Mouse",@"Game Controller"]){
+        NSMutableDictionary *cached=[fixtures[0] mutableCopy];
+        cached[@"category"]=category;
+        cached[@"fresh"]=@NO;
+        BBDeviceRow *cachedRow=[[BBDeviceRow alloc]initWithFrame:NSMakeRect(0,0,640,96) record:cached];
+        BOOL showsPercent=NO, showsReadTime=NO, labelsCached=NO;
+        for(NSView *view in cachedRow.subviews){
+            if(![view isKindOfClass:NSTextField.class])continue;
+            NSString *label=((NSTextField*)view).stringValue;
+            showsPercent|=[label isEqual:@"94%"];
+            showsReadTime|=[label containsString:@"上次读取 "];
+            labelsCached|=[label isEqual:@"上次读数"];
+        }
+        ensure(showsPercent&&showsReadTime&&labelsCached,"connected wireless devices display the last successful reading and its time");
+    }
     NSEvent*rightClick=[NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:1 pressure:1];
     ensure([card menuForEvent:rightClick]==nil,"connected device row has no context menu");
     BOOL hasMappingLabel=NO;
