@@ -250,15 +250,17 @@ int main(int argc,const char*argv[]){@autoreleasepool{
         cached[@"category"]=category;
         cached[@"fresh"]=@NO;
         BBDeviceRow *cachedRow=[[BBDeviceRow alloc]initWithFrame:NSMakeRect(0,0,640,96) record:cached];
-        BOOL showsPercent=NO, showsReadTime=NO, labelsCached=NO;
+        BOOL showsPercent=NO, showsReadTime=NO, labelsCached=NO, showsCachedProgress=NO;
         for(NSView *view in cachedRow.subviews){
+            if([view isKindOfClass:BBRowProgress.class])
+                showsCachedProgress=fabs(((BBRowProgress *)view).fraction.doubleValue-0.94)<0.001;
             if(![view isKindOfClass:NSTextField.class])continue;
             NSString *label=((NSTextField*)view).stringValue;
             showsPercent|=[label isEqual:@"94%"];
             showsReadTime|=[label containsString:@"上次读取 "];
             labelsCached|=[label isEqual:@"上次读数"];
         }
-        ensure(showsPercent&&showsReadTime&&labelsCached,"connected wireless devices display the last successful reading and its time");
+        ensure(showsPercent&&showsReadTime&&labelsCached&&showsCachedProgress,"connected wireless devices display the last successful reading and its time");
     }
     NSDictionary *smartDrive=@{@"name":@"SSK Tech Media",@"ejectID":@42,@"smartReadAvailable":@YES};
     for(NSNumber *width in @[@580,@748,@940]){
@@ -287,6 +289,9 @@ int main(int argc,const char*argv[]){@autoreleasepool{
     ensure(hasMappingLabel,"mapping label uses requested wording");
     app.engine.forcePoll=NO;
     BBDeviceRow*unknown=[[BBDeviceRow alloc]initWithFrame:NSMakeRect(0,0,640,96) record:@{@"name":@"Unknown",@"connected":@YES,@"selectable":@NO}];unknown.actionTarget=app;
+    for(NSView *view in unknown.subviews)
+        if([view isKindOfClass:BBRowProgress.class])
+            ensure(((BBRowProgress *)view).fraction==nil,"an unknown battery reading leaves the progress track empty");
     [card performDeviceAction:card.refreshButton];
     ensure([app.engine.refreshTargets containsObject:@"test.mouse"]&&app.engine.refreshTargets.count==1,"row refresh button targets its own device");
     ensure(!unknown.refreshButton.enabled,"unsupported row disables refresh");
@@ -359,17 +364,24 @@ int main(int argc,const char*argv[]){@autoreleasepool{
         displayRows++;BBDisplayRow*r=(BBDisplayRow*)v;NSMenu *injected=[NSMenu new];[injected addItemWithTitle:@"删除" action:NULL keyEquivalent:@""];r.menu=injected;
         ensure([r menuForEvent:rightClick]==nil,"display cannot be deleted through a context menu even if a menu is assigned");ensure(r.brightnessSlider.enabled&&r.volumeSlider.enabled,"display row exposes both detected controls");
         ensure(NSMaxX(r.volumeSlider.frame)<=NSMinX(r.mappingSwitch.frame),"display controls precede mapping switch");
-        ensure(r.mappingSwitch.state==NSControlStateValueOn&&r.refreshButton.frame.origin.x==r.bounds.size.width-50,"display mapping is enabled and refresh stays at the right edge");
+        ensure(r.mappingSwitch.state==NSControlStateValueOn&&fabs(NSMaxX(r.refreshButton.frame)-(NSWidth(r.bounds)-16))<0.5,"display mapping is enabled and refresh stays at the right edge");
     }
     BBDisplayRow *audioRow=[[BBDisplayRow alloc]initWithFrame:NSMakeRect(0,0,640,96) record:displayFixture];
     ensure(audioRow.brightnessBridgeSwitch!=audioRow.volumeBridgeSwitch&&audioRow.volumeBridgeSwitch.enabled,"brightness and audio have separate usable switches");
+    CGFloat wirelessRefreshGap=NSMinX(card.refreshButton.frame)-NSMaxX(card.mappingSwitch.frame);
+    for(NSSwitch *bridgeSwitch in @[audioRow.brightnessBridgeSwitch,audioRow.volumeBridgeSwitch]){
+        CGFloat displayRefreshGap=NSMinX(audioRow.refreshButton.frame)-NSMaxX(bridgeSwitch.frame);
+        ensure(fabs(displayRefreshGap-wirelessRefreshGap)<0.5,"display switches match the wireless switch spacing from refresh");
+    }
     NSMutableDictionary *silentRecord=[displayFixture mutableCopy];[silentRecord removeObjectForKey:@"audioOutputUID"];
     BBDisplayRow *silentRow=[[BBDisplayRow alloc]initWithFrame:NSMakeRect(0,0,640,96) record:silentRecord];
     ensure(!silentRow.volumeBridgeSwitch.enabled&&silentRow.volumeBridgeSwitch.state==NSControlStateValueOff&&silentRow.brightnessBridgeSwitch.enabled,"non-audio monitor disables only volume bridge, even with DDC volume metadata");
     NSMutableDictionary *unsignedRecord=[displayFixture mutableCopy];unsignedRecord[@"brightnessBridgeAvailable"]=@NO;
     BBDisplayRow *unsignedRow=[[BBDisplayRow alloc]initWithFrame:NSMakeRect(0,0,640,96) record:unsignedRecord];
     ensure(!unsignedRow.brightnessBridgeSwitch.enabled&&unsignedRow.brightnessBridgeSwitch.state==NSControlStateValueOff&&unsignedRow.brightnessSlider.enabled&&unsignedRow.volumeBridgeSwitch.enabled,"missing HID signing disables only native brightness bridge and never presents an enabled bridge");
-    ensure(audioRow.brightnessSlider.frame.size.width>=140&&audioRow.volumeSlider.frame.size.width==audioRow.brightnessSlider.frame.size.width,"both hardware control tracks are enlarged equally");
+    NSRect brightnessTrack=audioRow.brightnessSlider.frame, volumeTrack=audioRow.volumeSlider.frame;
+    ensure(NSWidth(brightnessTrack)>=120&&NSWidth(volumeTrack)==NSWidth(brightnessTrack)&&NSMinX(volumeTrack)==NSMinX(brightnessTrack),
+           "both hardware control tracks are usable and align in the middle column");
     ensure(displayRows==1,"display discovered alongside wireless receivers");
     BBDisplayRow *trackingRow=(BBDisplayRow*)app.displayGroup.subviews.firstObject;
     NSSlider *brightnessSlider=trackingRow.brightnessSlider;
@@ -433,8 +445,13 @@ int main(int argc,const char*argv[]){@autoreleasepool{
             [app.window setContentSize:size.sizeValue];[app refresh];
             for(NSView*row in [app.displayGroup.subviews arrayByAddingObjectsFromArray:app.wirelessGroup.subviews]){
                 ensure(row.frame.size.height==96,"display and wireless rows share the same height");
+                BBDeviceRowColumns columns=BBDeviceRowColumnsForWidth(NSWidth(row.bounds));
                 for(NSView*control in row.subviews){
-                    ensure(NSMinX(control.frame)>=0&&NSMaxX(control.frame)<=row.bounds.size.width,"mixed row controls fit at narrow and wide widths");
+                    NSRect column=columns.actions;
+                    if(NSMinX(control.frame)<NSMinX(columns.metrics))column=columns.information;
+                    else if(NSMinX(control.frame)<NSMinX(columns.actions))column=columns.metrics;
+                    ensure(NSMinX(control.frame)>=NSMinX(column)-0.5&&NSMaxX(control.frame)<=NSMaxX(column)+0.5,
+                           "mixed row controls stay within their equal-width columns at narrow and wide widths");
                     if ([control isKindOfClass:NSImageView.class] && NSWidth(control.frame) == 40)
                         ensure(NSMidY(control.frame) == NSMidY(row.bounds), "device icon is centered vertically in its row");
                 }

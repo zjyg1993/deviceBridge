@@ -26,14 +26,9 @@ p={'CFBundleIdentifier':'local.batterybridge.agent','CFBundleName':'DeviceBridge
 with open(sys.argv[1],'wb') as f:plistlib.dump(p,f)
 PY
 icon_work="${output_dir}/icon-work"
-mkdir -p "${icon_work}/AppIcon.iconset"
+mkdir -p "${icon_work}"
 clang -fobjc-arc -framework Cocoa "${project_dir}/Sources/Icon.m" -o "${icon_work}/draw-icon"
 "${icon_work}/draw-icon" "${icon_work}"
-for icon_size in 16 32 128 256 512; do
-  cp "${icon_work}/size${icon_size}.png" "${icon_work}/AppIcon.iconset/icon_${icon_size}x${icon_size}.png"
-  retina_size=$((icon_size*2))
-  cp "${icon_work}/size${retina_size}.png" "${icon_work}/AppIcon.iconset/icon_${icon_size}x${icon_size}@2x.png"
-done
 python3 - "${icon_work}" "${bundle_dir}/Contents/Resources/AppIcon.icns" <<'PYICON'
 import struct,sys,pathlib
 src=pathlib.Path(sys.argv[1]); chunks=[]

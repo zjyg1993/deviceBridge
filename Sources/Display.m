@@ -1,4 +1,5 @@
 #import "Display.h"
+#import "DeviceRowLayout.h"
 #import "DisplayDDC.h"
 #import "NativeBrightnessBridge.h"
 #import "NativeProxyAudio.h"
@@ -732,16 +733,24 @@ static NSTextField *BBDisplayLabel(NSString*text,NSRect frame,CGFloat size,NSCol
 @synthesize controller=_controller;
 - (instancetype)initWithFrame:(NSRect)frame record:(NSDictionary*)record {
     if((self=[super initWithFrame:frame])){
-        _record=record;CGFloat w=frame.size.width;CGFloat sliderWidth=MIN(220,MAX(110,w*.23)),sliderX=w-240-sliderWidth;BOOL connected=![record[@"connected"] isEqual:@NO];
+        _record=record;
+        BBDeviceRowColumns columns=BBDeviceRowColumnsForWidth(NSWidth(frame));
+        CGFloat titleWidth=MAX(1,NSMaxX(columns.information)-72);
+        CGFloat sliderX=NSMinX(columns.metrics)+20;
+        CGFloat valueX=NSMaxX(columns.metrics)-42;
+        CGFloat sliderWidth=MAX(1,valueX-sliderX-4);
+        CGFloat actionsEnd=NSMaxX(columns.actions);
+        CGFloat switchX=BBDeviceRowSwitchX(columns.actions);
+        BOOL connected=![record[@"connected"] isEqual:@NO];
         CGFloat iconSize=40;
         NSImageView*icon=[[NSImageView alloc]initWithFrame:NSMakeRect(16,NSMidY(self.bounds)-iconSize/2,iconSize,iconSize)];icon.imageAlignment=NSImageAlignCenter;icon.autoresizingMask=NSViewMinYMargin|NSViewMaxYMargin;icon.image=[NSImage imageWithSystemSymbolName:@"display" accessibilityDescription:@"显示器"];icon.symbolConfiguration=[NSImageSymbolConfiguration configurationWithPointSize:28 weight:NSFontWeightRegular];icon.contentTintColor=connected?NSColor.secondaryLabelColor:NSColor.tertiaryLabelColor;[self addSubview:icon];
-        NSTextField*name=BBDisplayLabel(record[@"name"]?:@"外接显示器",NSMakeRect(72,56,MAX(1,sliderX-100),20),13,NSColor.labelColor);name.font=[NSFont systemFontOfSize:13 weight:NSFontWeightMedium];name.toolTip=name.stringValue;[self addSubview:name];
+        NSTextField*name=BBDisplayLabel(record[@"name"]?:@"外接显示器",NSMakeRect(72,56,titleWidth,20),13,NSColor.labelColor);name.font=[NSFont systemFontOfSize:13 weight:NSFontWeightMedium];name.toolTip=name.stringValue;[self addSubview:name];
         NSString *connection=!connected?@"未连接":((record[@"brightness"]||record[@"volume"])?@"已连接":@"显示器在线 · 等待读取");
         NSString*time=@"尚未读取";if([record[@"updated"] doubleValue]>0)time=[NSString stringWithFormat:@"%@ %@",connected?@"更新于":@"上次读取",[NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:[record[@"updated"] doubleValue]] dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle]];
-        NSTextField *status=BBDisplayLabel(@"",NSMakeRect(72,35,MAX(1,sliderX-100),17),11,NSColor.secondaryLabelColor);
-        NSMutableAttributedString *statusText=[[NSMutableAttributedString alloc]initWithString:connection attributes:@{NSFontAttributeName:status.font,NSForegroundColorAttributeName:NSColor.secondaryLabelColor}];
-        [statusText appendAttributedString:[[NSAttributedString alloc]initWithString:[@"  " stringByAppendingString:time] attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:10],NSForegroundColorAttributeName:NSColor.tertiaryLabelColor}]];
-        status.attributedStringValue=statusText;status.toolTip=[NSString stringWithFormat:@"%@  %@",connection,time];[self addSubview:status];
+        NSTextField *status=BBDisplayLabel(connection,NSMakeRect(72,38,titleWidth,17),11,NSColor.secondaryLabelColor);
+        status.toolTip=connection;[self addSubview:status];
+        NSTextField *updatedLabel=BBDisplayLabel(time,NSMakeRect(72,22,titleWidth,15),10,NSColor.tertiaryLabelColor);
+        updatedLabel.toolTip=time;[self addSubview:updatedLabel];
         for(NSUInteger i=0;i<2;i++){
             NSString*f=i?@"volume":@"brightness";NSDictionary*v=record[f];CGFloat y=i?24:52;
             NSImageView*symbol=[[NSImageView alloc]initWithFrame:NSMakeRect(sliderX-20,y+2,16,16)];symbol.image=[NSImage imageWithSystemSymbolName:i?@"speaker.wave.2":@"sun.max" accessibilityDescription:i?@"音量":@"亮度"];symbol.contentTintColor=NSColor.secondaryLabelColor;[self addSubview:symbol];
@@ -750,7 +759,7 @@ static NSTextField *BBDisplayLabel(NSString*text,NSRect frame,CGFloat size,NSCol
             slider.minValue=0;slider.maxValue=100;slider.doubleValue=[v[@"percent"] doubleValue];slider.target=self;slider.action=i?@selector(volumeChanged:):@selector(brightnessChanged:);
             slider.controlSize=NSControlSizeSmall;slider.enabled=BBDisplayControlAvailable(record,i?0x62:0x10);slider.continuous=!i;slider.accessibilityLabel=[NSString stringWithFormat:@"%@%@",name.stringValue,i?@"音量":@"亮度"];slider.toolTip=slider.enabled?slider.accessibilityLabel:(record[[f stringByAppendingString:@"Error"]]?:([record[@"scanning"] boolValue]?@"正在探测显示器，请稍候":@"此控制不可用 · 请启用 DDC/CI 后刷新"));[self addSubview:slider];
             if(i)_volumeSlider=slider;else _brightnessSlider=slider;
-            NSTextField *value = [[NSTextField alloc] initWithFrame:NSMakeRect(w-236,y-1,42,22)];
+            NSTextField *value = [[NSTextField alloc] initWithFrame:NSMakeRect(valueX,y-1,42,22)];
             value.stringValue = slider.enabled ? [NSString stringWithFormat:@"%.0f%%",slider.doubleValue] : @"—";
             value.alignment = NSTextAlignmentRight;
             value.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
@@ -769,8 +778,8 @@ static NSTextField *BBDisplayLabel(NSString*text,NSRect frame,CGFloat size,NSCol
         BOOL volumeEnabled=audioAvailable&&[record[@"volumeBridgeEnabled"] boolValue];
         for(NSUInteger i=0;i<2;i++){
             CGFloat y=i?24:52;NSString *title=i?@"音量桥接":@"亮度桥接";
-            NSTextField *label=BBDisplayLabel(title,NSMakeRect(w-190,y+2,66,16),10,NSColor.secondaryLabelColor);[self addSubview:label];
-            NSSwitch *toggle=[[NSSwitch alloc]initWithFrame:NSMakeRect(w-120,y-1,44,24)];toggle.controlSize=NSControlSizeSmall;toggle.target=self;toggle.action=i?@selector(volumeBridgeChanged:):@selector(brightnessBridgeChanged:);
+            NSTextField *label=BBDisplayLabel(title,NSMakeRect(switchX-54,y+2,50,16),10,NSColor.secondaryLabelColor);[self addSubview:label];
+            NSSwitch *toggle=[[NSSwitch alloc]initWithFrame:NSMakeRect(switchX,y-1,BBDeviceRowSwitchWidth,24)];toggle.controlSize=NSControlSizeSmall;toggle.target=self;toggle.action=i?@selector(volumeBridgeChanged:):@selector(brightnessBridgeChanged:);
             toggle.state=(i?volumeEnabled:brightnessEnabled)?NSControlStateValueOn:NSControlStateValueOff;
             toggle.enabled=i?audioAvailable:(brightnessAvailable&&[record[@"identity"] length]>0&&(brightnessEnabled||BBDisplayControlAvailable(record,0x10)));
             toggle.accessibilityLabel=[NSString stringWithFormat:@"%@的%@",name.stringValue,title];
@@ -778,10 +787,10 @@ static NSTextField *BBDisplayLabel(NSString*text,NSRect frame,CGFloat size,NSCol
             [self addSubview:toggle];if(i)_volumeBridgeSwitch=toggle;else{_brightnessBridgeSwitch=toggle;_mappingSwitch=toggle;}
         }
         if(!brightnessAvailable){
-            NSTextField *hint=BBDisplayLabel(@"系统亮度暂不可用",NSMakeRect(w-198,79,152,12),8.5,NSColor.secondaryLabelColor);
+            NSTextField *hint=BBDisplayLabel(@"系统亮度暂不可用",NSMakeRect(switchX-54,79,98,12),8.5,NSColor.secondaryLabelColor);
             hint.toolTip=record[@"nativeBrightness"][@"reason"];hint.accessibilityIdentifier=@"BrightnessBridgeUnavailable";[self addSubview:hint];
         }
-        self.refreshButton=[NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"arrow.clockwise" accessibilityDescription:@"刷新显示器"] target:self action:@selector(refreshDisplay:)];_refreshButton.frame=NSMakeRect(w-50,33,30,28);_refreshButton.bezelStyle=NSBezelStyleRounded;_refreshButton.toolTip=@"重新发现显示器并读取亮度、音量";_refreshButton.accessibilityIdentifier=@"DisplayRefresh";[self addSubview:_refreshButton];
+        self.refreshButton=[NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"arrow.clockwise" accessibilityDescription:@"刷新显示器"] target:self action:@selector(refreshDisplay:)];_refreshButton.frame=NSMakeRect(actionsEnd-BBDeviceRowRefreshWidth,33,BBDeviceRowRefreshWidth,28);_refreshButton.bezelStyle=NSBezelStyleRounded;_refreshButton.toolTip=@"重新发现显示器并读取亮度、音量";_refreshButton.accessibilityIdentifier=@"DisplayRefresh";[self addSubview:_refreshButton];
         self.toolTip=[NSString stringWithFormat:@"%@%@",record[@"status"]?:@"",record[@"nativeBrightness"][@"reason"]?[@"\n系统亮度：" stringByAppendingString:record[@"nativeBrightness"][@"reason"]]:@""];
     }return self;
 }

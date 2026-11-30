@@ -1,3 +1,4 @@
+#import "DeviceRowLayout.h"
 #import <Cocoa/Cocoa.h>
 #import <GameController/GameController.h>
 #import <IOKit/hid/IOHIDManager.h>
@@ -713,7 +714,7 @@ static NSTextField*cardLabel(NSString*text,NSRect frame,NSFont*font,NSColor*colo
 - (instancetype)initWithFrame:(NSRect)frame record:(NSDictionary*)drive;
 @end
 
-static NSNumber *driveNumber(NSDictionary *record, NSString *key) {
+static NSNumber *BBRecordNumber(NSDictionary *record, NSString *key) {
     id value=record[key];
     return [value isKindOfClass:NSNumber.class]?value:nil;
 }
@@ -723,12 +724,12 @@ static NSString *driveBytes(NSNumber *value) {
 
 static const CGFloat BBDriveRowHeight=128;
 
-@interface BBDriveProgress : NSView
+@interface BBRowProgress : NSView
 @property NSNumber *fraction;
 @property NSColor *fillColor;
 @end
 
-@implementation BBDriveProgress
+@implementation BBRowProgress
 - (void)drawRect:(NSRect)dirtyRect {
     NSRect track=self.bounds;
     [NSColor.separatorColor setFill];
@@ -746,6 +747,23 @@ static const CGFloat BBDriveRowHeight=128;
 }
 @end
 
+static void BBAddRowProgress(NSView *row, NSString *name, NSString *value, NSNumber *fraction, NSColor *color, NSRect frame) {
+    NSFont *font=[NSFont systemFontOfSize:11];
+    NSFont *valueFont=[NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
+    CGFloat nameWidth=ceil([name sizeWithAttributes:@{NSFontAttributeName:font}].width)+4;
+    NSTextField *title=cardLabel(name,NSMakeRect(frame.origin.x,frame.origin.y+6,nameWidth,15),font,NSColor.secondaryLabelColor);
+    [row addSubview:title];
+    NSTextField *amount=cardLabel(value,NSMakeRect(frame.origin.x+nameWidth+6,frame.origin.y+6,frame.size.width-nameWidth-6,15),valueFont,NSColor.labelColor);
+    amount.alignment=NSTextAlignmentRight;
+    amount.toolTip=value;
+    [row addSubview:amount];
+
+    BBRowProgress *progress=[[BBRowProgress alloc]initWithFrame:NSMakeRect(frame.origin.x,frame.origin.y,frame.size.width,4)];
+    progress.fillColor=color;
+    if(fraction)progress.fraction=@(MIN(1,MAX(0,fraction.doubleValue)));
+    [row addSubview:progress];
+}
+
 static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloat size) {
     NSFont *font=[NSFont systemFontOfSize:size];
     NSMutableAttributedString *text=[[NSMutableAttributedString alloc]initWithString:[name stringByAppendingString:@": "]
@@ -760,13 +778,10 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
 - (instancetype)initWithFrame:(NSRect)frame record:(NSDictionary*)drive {
     if(!(self=[super initWithFrame:frame]))return nil;
     self.record=drive;
-    CGFloat width=frame.size.width;
-    CGFloat inset=16, gap=12;
-    CGFloat sectionWidth=(width-2*inset-2*gap)/3;
-    CGFloat metricsWidth=sectionWidth;
-    CGFloat metricsX=inset+sectionWidth+gap;
-    CGFloat actionsX=metricsX+sectionWidth+gap;
-    CGFloat titleWidth=MAX(1,inset+sectionWidth-72);
+    BBDeviceRowColumns columns=BBDeviceRowColumnsForWidth(NSWidth(frame));
+    CGFloat metricsWidth=NSWidth(columns.metrics);
+    CGFloat metricsX=NSMinX(columns.metrics);
+    CGFloat titleWidth=MAX(1,NSMaxX(columns.information)-72);
     NSImageView *icon=[[NSImageView alloc]initWithFrame:NSMakeRect(16,NSMidY(self.bounds)-20,40,40)];
     icon.image=[NSImage imageWithSystemSymbolName:@"internaldrive" accessibilityDescription:@"硬盘"];
     icon.imageAlignment=NSImageAlignCenter;
@@ -814,14 +829,14 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
     if([healthStatus isEqual:@"Verified"]||[healthStatus isEqual:@"Passed"])healthText=@"正常";
     else if([healthStatus isEqual:@"Failing"]||[healthStatus isEqual:@"Failed"])healthText=@"异常";
 
-    NSNumber *temperature=driveNumber(health,@"temperature_c");
-    NSNumber *capacity=driveNumber(drive,@"capacity"),*used=driveNumber(drive,@"used");
+    NSNumber *temperature=BBRecordNumber(health,@"temperature_c");
+    NSNumber *capacity=BBRecordNumber(drive,@"capacity"),*used=BBRecordNumber(drive,@"used");
     NSString *capacityText=capacity.unsignedLongLongValue?driveBytes(capacity):@"—";
     NSString *storage=[NSString stringWithFormat:@"%@ / %@",driveBytes(used)?:@"—",capacityText];
     NSNumber *usageFraction=used&&capacity.doubleValue>0?@(used.doubleValue/capacity.doubleValue):nil;
 
     NSDictionary *raw=health[@"raw"];
-    NSNumber *life=driveNumber(raw,@"SSD_Life_Left"),*wear=driveNumber(health,@"percentage_used");
+    NSNumber *life=BBRecordNumber(raw,@"SSD_Life_Left"),*wear=BBRecordNumber(health,@"percentage_used");
     if(!life&&wear)life=@(MAX(0,100-wear.doubleValue));
     NSString *lifeText=life?[NSString stringWithFormat:@"%.0f%%",life.doubleValue]:@"—";
     NSColor *usageColor=NSColor.controlAccentColor;
@@ -830,13 +845,13 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
     NSColor *lifeColor=NSColor.controlAccentColor;
     if(life&&life.doubleValue<=10)lifeColor=NSColor.systemRedColor;
     else if(life&&life.doubleValue<=20)lifeColor=NSColor.systemYellowColor;
-    [self addProgress:@"已用/总计" value:storage fraction:usageFraction color:usageColor frame:NSMakeRect(metricsX,99,metricsWidth,20)];
-    [self addProgress:@"剩余寿命" value:lifeText fraction:life?@(life.doubleValue/100):nil color:lifeColor frame:NSMakeRect(metricsX,76,metricsWidth,20)];
+    BBAddRowProgress(self,@"已用/总计",storage,usageFraction,usageColor,NSMakeRect(metricsX,99,metricsWidth,20));
+    BBAddRowProgress(self,@"剩余寿命",lifeText,life?@(life.doubleValue/100):nil,lifeColor,NSMakeRect(metricsX,76,metricsWidth,20));
 
-    NSNumber *read=driveNumber(raw,@"Lifetime_Reads_GiB"),*written=driveNumber(raw,@"Lifetime_Writes_GiB");
+    NSNumber *read=BBRecordNumber(raw,@"Lifetime_Reads_GiB"),*written=BBRecordNumber(raw,@"Lifetime_Writes_GiB");
     const double bytesPerGiB=1073741824.0;
-    NSString *readText=driveBytes(read?@(read.doubleValue*bytesPerGiB):driveNumber(health,@"bytes_read"));
-    NSString *writtenText=driveBytes(written?@(written.doubleValue*bytesPerGiB):driveNumber(health,@"bytes_written"));
+    NSString *readText=driveBytes(read?@(read.doubleValue*bytesPerGiB):BBRecordNumber(health,@"bytes_read"));
+    NSString *writtenText=driveBytes(written?@(written.doubleValue*bytesPerGiB):BBRecordNumber(health,@"bytes_written"));
     NSString *transfer=[NSString stringWithFormat:@"%@ / %@",writtenText?:@"—",readText?:@"—"];
 
     CGFloat columnGap=16;
@@ -849,20 +864,20 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
     if(healthText)
         [self addMetric:BBDriveMetric(@"SMART",healthText,10) frame:NSMakeRect(rightColumn,26,columnWidth,14)];
 
-    NSNumber *hours=driveNumber(health,@"power_on_hours"),*cycles=driveNumber(health,@"power_cycles");
+    NSNumber *hours=BBRecordNumber(health,@"power_on_hours"),*cycles=BBRecordNumber(health,@"power_cycles");
     if(hours)
         [self addMetric:BBDriveMetric(@"通电时长",[NSString stringWithFormat:@"%@ 小时",hours],10)
                    frame:NSMakeRect(metricsX,7,columnWidth,14)];
     if(cycles)
         [self addMetric:BBDriveMetric(@"通电次数",[NSString stringWithFormat:@"%@ 次",cycles],10)
                    frame:NSMakeRect(rightColumn,7,columnWidth,14)];
-    NSNumber *ejectID=driveNumber(drive,@"ejectID");
+    NSNumber *ejectID=BBRecordNumber(drive,@"ejectID");
     if(![drive[@"internal"] boolValue]&&ejectID){
         NSString *action=[drive[@"ejecting"] boolValue]?@"正在弹出…":@"弹出硬盘";
         NSButton *eject=[NSButton buttonWithTitle:@"弹出" target:self action:@selector(eject:)];
         BOOL hasSMART=drive[@"smartReadAvailable"]!=nil;
-        CGFloat buttonWidth=MIN(sectionWidth,100);
-        CGFloat buttonX=actionsX+sectionWidth-buttonWidth;
+        CGFloat buttonWidth=MIN(NSWidth(columns.actions),100);
+        CGFloat buttonX=NSMaxX(columns.actions)-buttonWidth;
         CGFloat centerY=NSMidY(self.bounds);
         eject.frame=NSMakeRect(buttonX,centerY-(hasSMART?30:14),buttonWidth,28);
         eject.font=[NSFont systemFontOfSize:11];
@@ -892,22 +907,6 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
     label.toolTip=text.string;
     [self addSubview:label];
 }
-- (void)addProgress:(NSString *)name value:(NSString *)value fraction:(NSNumber *)fraction color:(NSColor *)color frame:(NSRect)frame {
-    NSFont *font=[NSFont systemFontOfSize:11];
-    NSFont *valueFont=[NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
-    CGFloat nameWidth=ceil([name sizeWithAttributes:@{NSFontAttributeName:font}].width)+4;
-    NSTextField *title=cardLabel(name,NSMakeRect(frame.origin.x,frame.origin.y+6,nameWidth,15),font,NSColor.secondaryLabelColor);
-    [self addSubview:title];
-    NSTextField *amount=cardLabel(value,NSMakeRect(frame.origin.x+nameWidth+6,frame.origin.y+6,frame.size.width-nameWidth-6,15),valueFont,NSColor.labelColor);
-    amount.alignment=NSTextAlignmentRight;
-    amount.toolTip=value;
-    [self addSubview:amount];
-
-    BBDriveProgress *progress=[[BBDriveProgress alloc]initWithFrame:NSMakeRect(frame.origin.x,frame.origin.y,frame.size.width,4)];
-    progress.fillColor=color;
-    if(fraction)progress.fraction=@(MIN(1,MAX(0,fraction.doubleValue)));
-    [self addSubview:progress];
-}
 - (void)readSMART:(NSButton *)sender {
     if(sender.enabled&&self.smartReadAction)self.smartReadAction(self.ejectID);
 }
@@ -925,13 +924,16 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
         self.record=[r copy];
         BOOL connected=[r[@"connected"] boolValue];BOOL needsPermission=[r[@"status"] containsString:@"访问被拒绝"];BOOL fresh=[r[@"fresh"] boolValue];NSTimeInterval updated=[r[@"updated"] doubleValue];
         BOOL cached=connected&&!fresh&&r[@"percent"]!=nil;
-        CGFloat w=frame.size.width;
+        BBDeviceRowColumns columns=BBDeviceRowColumnsForWidth(NSWidth(frame));
+        CGFloat titleWidth=MAX(1,NSMaxX(columns.information)-72);
+        CGFloat actionsEnd=NSMaxX(columns.actions);
+        CGFloat switchX=BBDeviceRowSwitchX(columns.actions);
         BOOL supported=[r[@"selectable"] boolValue]&&[r[@"identity"] length]>0;
         BOOL controller=BBGameControllerCategory(r[@"category"]);
         NSString*symbol=controller?@"gamecontroller":([r[@"category"] isEqual:@"Keyboard"]?@"keyboard":([r[@"category"] isEqual:@"Mouse"]?@"computermouse":@"cable.connector"));
         CGFloat iconSize=40;
         NSImageView*icon=[[NSImageView alloc]initWithFrame:NSMakeRect(16,NSMidY(self.bounds)-iconSize/2,iconSize,iconSize)];icon.imageAlignment=NSImageAlignCenter;icon.autoresizingMask=NSViewMinYMargin|NSViewMaxYMargin;icon.image=[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:r[@"category"]];icon.symbolConfiguration=[NSImageSymbolConfiguration configurationWithPointSize:28 weight:NSFontWeightRegular];icon.contentTintColor=connected?NSColor.secondaryLabelColor:NSColor.tertiaryLabelColor;[self addSubview:icon];
-        NSTextField*name=cardLabel(r[@"name"]?:@"USB 设备",NSMakeRect(72,56,w-330,20),[NSFont systemFontOfSize:13 weight:NSFontWeightMedium],NSColor.labelColor);name.toolTip=r[@"name"];[self addSubview:name];
+        NSTextField*name=cardLabel(r[@"name"]?:@"USB 设备",NSMakeRect(72,56,titleWidth,20),[NSFont systemFontOfSize:13 weight:NSFontWeightMedium],NSColor.labelColor);name.toolTip=r[@"name"];[self addSubview:name];
         NSString*connection=@"未连接";
         if(connected){
             if(needsPermission)connection=@"需要输入监控授权";
@@ -942,16 +944,23 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
         NSColor*stateColor=connected&&needsPermission?NSColor.systemOrangeColor:NSColor.secondaryLabelColor;
 
         NSString*time=@"尚未读取";if(updated>0){NSString*clock=[NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:updated] dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle];time=[NSString stringWithFormat:@"%@%@",connected&&fresh?@"更新于 ":@"上次读取 ",clock];}
-        NSTextField *status=cardLabel(@"",NSMakeRect(72,35,w-330,17),[NSFont systemFontOfSize:11],stateColor);
-        NSMutableAttributedString *statusText=[[NSMutableAttributedString alloc]initWithString:connection attributes:@{NSFontAttributeName:status.font,NSForegroundColorAttributeName:stateColor}];
-        [statusText appendAttributedString:[[NSAttributedString alloc]initWithString:[@"  " stringByAppendingString:time] attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:10],NSForegroundColorAttributeName:NSColor.tertiaryLabelColor}]];
-        status.attributedStringValue=statusText;status.toolTip=[NSString stringWithFormat:@"%@  %@",connection,time];[self addSubview:status];
-        NSString*percent=(connected&&r[@"percent"])?[NSString stringWithFormat:@"%@%%",r[@"percent"]]:@"—";
-        NSTextField*battery=cardLabel(percent,NSMakeRect(w-248,48,80,26),[NSFont monospacedDigitSystemFontOfSize:20 weight:NSFontWeightRegular],connected&&!cached?NSColor.labelColor:NSColor.secondaryLabelColor);battery.alignment=NSTextAlignmentRight;[self addSubview:battery];
-        NSTextField*charge=cardLabel(cached?@"上次读数":BBChargeStatus(r),NSMakeRect(w-268,27,100,16),[NSFont systemFontOfSize:10],connected&&fresh&&[r[@"charging"] boolValue]?NSColor.systemGreenColor:NSColor.secondaryLabelColor);charge.alignment=NSTextAlignmentRight;charge.accessibilityIdentifier=@"DeviceChargingStatus";[self addSubview:charge];
-        NSTextField*mapLabel=cardLabel(@"映射",NSMakeRect(w-116,60,64,15),[NSFont systemFontOfSize:10],NSColor.secondaryLabelColor);mapLabel.alignment=NSTextAlignmentCenter;[self addSubview:mapLabel];
-        self.mappingSwitch=[[NSSwitch alloc]initWithFrame:NSMakeRect(w-106,29,44,24)];_mappingSwitch.controlSize=NSControlSizeSmall;_mappingSwitch.target=self;_mappingSwitch.action=@selector(mappingChanged:);_mappingSwitch.state=supported&&mappingEnabled(r[@"identity"],r[@"category"])?NSControlStateValueOn:NSControlStateValueOff;_mappingSwitch.enabled=supported;_mappingSwitch.accessibilityLabel=[NSString stringWithFormat:@"%@的电量映射到mac系统",r[@"name"]?:@"设备"];[self addSubview:_mappingSwitch];
-        self.refreshButton=[NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:needsPermission?@"lock.open":@"arrow.clockwise" accessibilityDescription:needsPermission?@"授权读取":@"刷新此设备"] target:self action:@selector(performDeviceAction:)];_refreshButton.frame=NSMakeRect(w-50,33,30,28);_refreshButton.bezelStyle=NSBezelStyleRounded;_refreshButton.enabled=connected&&(supported||needsPermission);_refreshButton.toolTip=needsPermission?@"授权读取此设备电量":@"刷新此设备电量";_refreshButton.accessibilityIdentifier=@"DeviceRefresh";[self addSubview:_refreshButton];
+        NSTextField *status=cardLabel(connection,NSMakeRect(72,38,titleWidth,17),[NSFont systemFontOfSize:11],stateColor);
+        status.toolTip=connection;[self addSubview:status];
+        NSTextField *updatedLabel=cardLabel(time,NSMakeRect(72,22,titleWidth,15),[NSFont systemFontOfSize:10],NSColor.tertiaryLabelColor);
+        updatedLabel.toolTip=time;[self addSubview:updatedLabel];
+
+        NSNumber *battery=connected?BBRecordNumber(r,@"percent"):nil;
+        NSString *percent=battery?[NSString stringWithFormat:@"%@%%",battery]:@"—";
+        NSColor *fillColor=cached?NSColor.secondaryLabelColor:NSColor.controlAccentColor;
+        NSRect batteryFrame=NSMakeRect(NSMinX(columns.metrics),45,NSWidth(columns.metrics),20);
+        BBAddRowProgress(self,@"电量",percent,battery?@(battery.doubleValue/100):nil,fillColor,batteryFrame);
+        NSColor *chargeColor=connected&&fresh&&[r[@"charging"] boolValue]?NSColor.systemGreenColor:NSColor.secondaryLabelColor;
+        NSTextField *charge=cardLabel(cached?@"上次读数":BBChargeStatus(r),NSMakeRect(NSMinX(columns.metrics),23,NSWidth(columns.metrics),16),[NSFont systemFontOfSize:10],chargeColor);
+        charge.accessibilityIdentifier=@"DeviceChargingStatus";[self addSubview:charge];
+
+        NSTextField*mapLabel=cardLabel(@"映射",NSMakeRect(switchX-10,60,64,15),[NSFont systemFontOfSize:10],NSColor.secondaryLabelColor);mapLabel.alignment=NSTextAlignmentCenter;[self addSubview:mapLabel];
+        self.mappingSwitch=[[NSSwitch alloc]initWithFrame:NSMakeRect(switchX,29,BBDeviceRowSwitchWidth,24)];_mappingSwitch.controlSize=NSControlSizeSmall;_mappingSwitch.target=self;_mappingSwitch.action=@selector(mappingChanged:);_mappingSwitch.state=supported&&mappingEnabled(r[@"identity"],r[@"category"])?NSControlStateValueOn:NSControlStateValueOff;_mappingSwitch.enabled=supported;_mappingSwitch.accessibilityLabel=[NSString stringWithFormat:@"%@的电量映射到mac系统",r[@"name"]?:@"设备"];[self addSubview:_mappingSwitch];
+        self.refreshButton=[NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:needsPermission?@"lock.open":@"arrow.clockwise" accessibilityDescription:needsPermission?@"授权读取":@"刷新此设备"] target:self action:@selector(performDeviceAction:)];_refreshButton.frame=NSMakeRect(actionsEnd-BBDeviceRowRefreshWidth,33,BBDeviceRowRefreshWidth,28);_refreshButton.bezelStyle=NSBezelStyleRounded;_refreshButton.enabled=connected&&(supported||needsPermission);_refreshButton.toolTip=needsPermission?@"授权读取此设备电量":@"刷新此设备电量";_refreshButton.accessibilityIdentifier=@"DeviceRefresh";[self addSubview:_refreshButton];
         self.toolTip=r[@"status"];
     }return self;
 }
@@ -1191,8 +1200,8 @@ static NSButton*button(NSString*title,id target,SEL action,NSRect frame){NSButto
     self.displayGroup=[[BBFlippedView alloc]initWithFrame:NSZeroRect];self.wirelessGroup=[[BBFlippedView alloc]initWithFrame:NSZeroRect];
     [_devicesView addSubview:_displayGroup];[_devicesView addSubview:_wirelessGroup];
     self.settingsGroup=[[BBFlippedView alloc]initWithFrame:NSMakeRect(24,0,672,116)];_settingsGroup.groupHeight=116;_settingsGroup.settingsGroup=YES;[_devicesView addSubview:_settingsGroup];
-    self.heading=cardLabel(@"自动更新",NSMakeRect(16,18,200,20),[NSFont systemFontOfSize:13],NSColor.labelColor);[_settingsGroup addSubview:_heading];
-    self.intervalPicker=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(520,15,136,26) pullsDown:NO];_intervalPicker.target=self;_intervalPicker.action=@selector(pickInterval:);_intervalPicker.autoresizingMask=NSViewMinXMargin;_intervalPicker.accessibilityLabel=@"自动更新周期";
+    self.heading=cardLabel(@"更新频率",NSMakeRect(16,18,200,20),[NSFont systemFontOfSize:13],NSColor.labelColor);[_settingsGroup addSubview:_heading];
+    self.intervalPicker=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(520,15,136,26) pullsDown:NO];_intervalPicker.target=self;_intervalPicker.action=@selector(pickInterval:);_intervalPicker.autoresizingMask=NSViewMinXMargin;_intervalPicker.accessibilityLabel=@"更新频率";
     for(NSNumber *n in @[@300,@1800,@3600,@7200,@10800]){[_intervalPicker addItemWithTitle:[@"每" stringByAppendingString:BBIntervalLabel(n.doubleValue)]];_intervalPicker.lastItem.representedObject=n;}[_settingsGroup addSubview:_intervalPicker];
     [_settingsGroup addSubview:cardLabel(@"登录时启动",NSMakeRect(16,75,220,20),[NSFont systemFontOfSize:13],NSColor.labelColor)];
     self.autoStartSwitch=[[NSSwitch alloc]initWithFrame:NSMakeRect(612,73,44,24)];_autoStartSwitch.target=self;_autoStartSwitch.action=@selector(toggleAutoStart:);_autoStartSwitch.controlSize=NSControlSizeSmall;_autoStartSwitch.accessibilityLabel=@"登录时启动";_autoStartSwitch.autoresizingMask=NSViewMinXMargin;[_settingsGroup addSubview:_autoStartSwitch];
@@ -1228,7 +1237,7 @@ static NSButton*button(NSString*title,id target,SEL action,NSRect frame){NSButto
     NSArray *wirelessRows=[[_engine status] filteredArrayUsingPredicate:connectedDevices]?:@[];
     NSArray *displayRows=[_displays.snapshot filteredArrayUsingPredicate:connectedDevices]?:@[];
     NSArray *rows=[wirelessRows arrayByAddingObjectsFromArray:displayRows];
-    _heading.stringValue=@"自动更新";
+    _heading.stringValue=@"更新频率";
     for(NSMenuItem*i in _intervalPicker.itemArray)if([i.representedObject doubleValue]==interval){[_intervalPicker selectItem:i];break;}
     _autoStartSwitch.state=[BBPreferences() boolForKey:@"AutoStartEnabled"]?NSControlStateValueOn:NSControlStateValueOff;
     _autoStartSwitch.toolTip=(!BBTestingUI&&SMAppService.mainAppService.status==SMAppServiceStatusRequiresApproval)?@"请在系统设置的登录项中批准自动启动":@"登录 macOS 时自动启动";
