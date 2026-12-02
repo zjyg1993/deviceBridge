@@ -74,3 +74,4 @@ for binary in "${helpers}/devicebridge-usb-smart" "${helpers}/smartctl" "${frame
   codesign --verify --strict "${binary}"
 done
 "${helpers}/smartctl" --version > /dev/null
+python3 "${root}/tests/USBSmartDecodeTests.py" "${helpers}/devicebridge-usb-smart"

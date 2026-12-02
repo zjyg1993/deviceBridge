@@ -762,7 +762,7 @@ static NSString *driveBytes(NSNumber *value) {
     return value?[NSByteCountFormatter stringFromByteCount:value.longLongValue countStyle:NSByteCountFormatterCountStyleDecimal]:nil;
 }
 
-static const CGFloat BBDriveRowHeight=128;
+static const CGFloat BBDriveRowHeight=146;
 
 @interface BBRowProgress : NSView
 @property NSNumber *fraction;
@@ -830,7 +830,7 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
     [self addSubview:icon];
 
     NSString *name=drive[@"name"]?:drive[@"id"]?:@"硬盘";
-    NSTextField *title=cardLabel(name,NSMakeRect(72,72,titleWidth,20),[NSFont systemFontOfSize:13 weight:NSFontWeightMedium],NSColor.labelColor);
+    NSTextField *title=cardLabel(name,NSMakeRect(72,81,titleWidth,20),[NSFont systemFontOfSize:13 weight:NSFontWeightMedium],NSColor.labelColor);
     title.toolTip=name;[self addSubview:title];
     NSString *summary=[drive[@"internal"] boolValue]?@"内置硬盘":@"外置硬盘";
     NSArray<NSDictionary *> *volumes=drive[@"volumes"];
@@ -846,7 +846,7 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
         [volumeNames addObject:volumeName];
     }
     if(volumeNames.count)summary=[summary stringByAppendingFormat:@" ｜ %@",[volumeNames.array componentsJoinedByString:@"、"]];
-    NSTextField *status=cardLabel(summary,NSMakeRect(72,51,titleWidth,17),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor);
+    NSTextField *status=cardLabel(summary,NSMakeRect(72,60,titleWidth,17),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor);
     status.toolTip=summary;[self addSubview:status];
     NSString *update=drive[@"captureStatus"];
     if(!update&&([drive[@"usbSnapshot"] boolValue]||[drive[@"internal"] boolValue])){
@@ -860,7 +860,7 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
         update=[NSString stringWithFormat:@"%@ · %@",[update isEqual:@"SMART 已读取"]?@"手动读取":@"插入时读取",[NSDateFormatter localizedStringFromDate:captured dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle]];
     }
     if(update.length){
-        NSTextField *updated=cardLabel(update,NSMakeRect(72,34,titleWidth,15),[NSFont systemFontOfSize:10],NSColor.tertiaryLabelColor);
+        NSTextField *updated=cardLabel(update,NSMakeRect(72,43,titleWidth,15),[NSFont systemFontOfSize:10],NSColor.tertiaryLabelColor);
         updated.toolTip=update;[self addSubview:updated];
     }
 
@@ -885,8 +885,8 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
     NSColor *lifeColor=NSColor.controlAccentColor;
     if(life&&life.doubleValue<=10)lifeColor=NSColor.systemRedColor;
     else if(life&&life.doubleValue<=20)lifeColor=NSColor.systemYellowColor;
-    BBAddRowProgress(self,@"已用/总计",storage,usageFraction,usageColor,NSMakeRect(metricsX,99,metricsWidth,20));
-    BBAddRowProgress(self,@"剩余寿命",lifeText,life?@(life.doubleValue/100):nil,lifeColor,NSMakeRect(metricsX,76,metricsWidth,20));
+    BBAddRowProgress(self,@"已用/总计",storage,usageFraction,usageColor,NSMakeRect(metricsX,117,metricsWidth,20));
+    BBAddRowProgress(self,@"剩余寿命",lifeText,life?@(life.doubleValue/100):nil,lifeColor,NSMakeRect(metricsX,94,metricsWidth,20));
 
     NSNumber *read=BBRecordNumber(raw,@"Lifetime_Reads_GiB"),*written=BBRecordNumber(raw,@"Lifetime_Writes_GiB");
     const double bytesPerGiB=1073741824.0;
@@ -897,20 +897,23 @@ static NSAttributedString *BBDriveMetric(NSString *name, NSString *value, CGFloa
     CGFloat columnGap=16;
     CGFloat columnWidth=(metricsWidth-columnGap)/2;
     CGFloat rightColumn=metricsX+columnWidth+columnGap;
-    [self addMetric:BBDriveMetric(@"总写入/总读取",transfer,11) frame:NSMakeRect(metricsX,45,metricsWidth,16)];
+    [self addMetric:BBDriveMetric(@"总写入/总读取",transfer,11) frame:NSMakeRect(metricsX,63,metricsWidth,16)];
     if(temperature)
         [self addMetric:BBDriveMetric(@"温度",[NSString stringWithFormat:@"%.0f °C",temperature.doubleValue],10)
-                   frame:NSMakeRect(metricsX,26,columnWidth,14)];
+                   frame:NSMakeRect(metricsX,44,columnWidth,14)];
     if(healthText)
-        [self addMetric:BBDriveMetric(@"SMART",healthText,10) frame:NSMakeRect(rightColumn,26,columnWidth,14)];
+        [self addMetric:BBDriveMetric(@"SMART",healthText,10) frame:NSMakeRect(rightColumn,44,columnWidth,14)];
 
     NSNumber *hours=BBRecordNumber(health,@"power_on_hours"),*cycles=BBRecordNumber(health,@"power_cycles");
     if(hours)
         [self addMetric:BBDriveMetric(@"通电时长",[NSString stringWithFormat:@"%@ 小时",hours],10)
-                   frame:NSMakeRect(metricsX,7,columnWidth,14)];
+                   frame:NSMakeRect(metricsX,25,columnWidth,14)];
     if(cycles)
         [self addMetric:BBDriveMetric(@"通电次数",[NSString stringWithFormat:@"%@ 次",cycles],10)
-                   frame:NSMakeRect(rightColumn,7,columnWidth,14)];
+                   frame:NSMakeRect(rightColumn,25,columnWidth,14)];
+    NSNumber *unsafeShutdowns=BBRecordNumber(health,@"unsafe_shutdowns");
+    NSString *shutdownText=unsafeShutdowns?[NSString stringWithFormat:@"%@ 次",unsafeShutdowns]:@"—";
+    [self addMetric:BBDriveMetric(@"异常断电次数",shutdownText,10) frame:NSMakeRect(metricsX,7,metricsWidth,14)];
     NSNumber *ejectID=BBRecordNumber(drive,@"ejectID");
     if(![drive[@"internal"] boolValue]&&ejectID){
         NSString *action=[drive[@"ejecting"] boolValue]?@"正在弹出…":@"弹出硬盘";

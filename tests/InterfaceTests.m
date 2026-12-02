@@ -279,11 +279,15 @@ int main(int argc,const char*argv[]){@autoreleasepool{
     }
     NSDictionary *smartDrive=@{@"name":@"SSK Tech Media",@"ejectID":@42,@"smartReadAvailable":@YES};
     for(NSNumber *width in @[@580,@748,@940]){
-        BBDriveRow *driveRow=[[BBDriveRow alloc]initWithFrame:NSMakeRect(0,0,width.doubleValue,128) record:smartDrive];
+        BBDriveRow *driveRow=[[BBDriveRow alloc]initWithFrame:NSMakeRect(0,0,width.doubleValue,BBDriveRowHeight) record:smartDrive];
         NSMutableArray<NSButton *> *actions=[NSMutableArray new];
+        BOOL showsMissingShutdowns=NO;
         for(NSView *view in driveRow.subviews){
             if([view isKindOfClass:NSButton.class])[actions addObject:(NSButton*)view];
+            if([view isKindOfClass:NSTextField.class])
+                showsMissingShutdowns|=[((NSTextField *)view).stringValue isEqual:@"异常断电次数: —"];
         }
+        ensure(showsMissingShutdowns,"drives without SMART data show an unknown shutdown count");
         ensure(actions.count==2,"supported USB drives show SMART and eject actions");
         NSButton *smart=actions.lastObject;
         ensure([smart.accessibilityIdentifier isEqual:@"DriveReadSMART"]&&smart.enabled,"SMART button is actionable with service authorization");
@@ -293,6 +297,21 @@ int main(int argc,const char*argv[]){@autoreleasepool{
         driveRow.smartReadAction=^(NSNumber *mediaID){requestedDrive=mediaID;};
         [smart performClick:nil];
         ensure([requestedDrive isEqual:@42],"SMART action targets the selected whole media");
+    }
+    for(NSNumber *count in @[@0,@53]){
+        NSDictionary *drive=@{@"internal":@(count.intValue==0),
+                              @"health":@{@"power_cycles":@1290,@"unsafe_shutdowns":count}};
+        BBDriveRow *row=[[BBDriveRow alloc]initWithFrame:NSMakeRect(0,0,580,BBDriveRowHeight) record:drive];
+        NSTextField *cycles=nil,*shutdowns=nil;
+        NSString *expected=[NSString stringWithFormat:@"异常断电次数: %@ 次",count];
+        for(NSView *view in row.subviews){
+            if(![view isKindOfClass:NSTextField.class])continue;
+            NSTextField *label=(NSTextField *)view;
+            if([label.stringValue hasPrefix:@"通电次数:"])cycles=label;
+            if([label.stringValue isEqual:expected])shutdowns=label;
+        }
+        ensure(cycles&&shutdowns&&NSContainsRect(row.bounds,shutdowns.frame)&&
+               NSMaxY(shutdowns.frame)<NSMinY(cycles.frame),"shutdown counts follow power cycles and fit in the row");
     }
     NSEvent*rightClick=[NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:1 pressure:1];
     ensure([card menuForEvent:rightClick]==nil,"connected device row has no context menu");

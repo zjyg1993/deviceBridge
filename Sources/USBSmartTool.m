@@ -454,7 +454,7 @@ static NSDictionary *DBCapture(NSString *name, NSNumber *registry, libusb_contex
     if (release || restore) fprintf(stderr, "USB driver restoration failed (release=%d, attach=%d); reconnect the drive.\n", release, restore);
     if (!result) return nil;
     NSMutableDictionary *report = [result mutableCopy];
-    report[@"driver_reattached"] = @(!release && !restore);
+    report[@"driver_reattached"] = !release && !restore ? @YES : @NO;
     return report;
 }
 

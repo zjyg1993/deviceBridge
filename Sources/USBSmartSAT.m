@@ -237,16 +237,19 @@ static void DBAppendReplay(NSMutableString *replay, NSString *command, NSData *d
 NSDictionary *DBDecodeUSBSmart(NSDictionary *report, NSString *smartctl) {
     if (geteuid() == 0 || ![report isKindOfClass:NSDictionary.class] ||
         ![report[@"version"] isEqual:@1] || !DBPhysicalDiskID(report[@"device"]) ||
-        ![report[@"captured_unix"] isKindOfClass:NSNumber.class] ||
-        ![report[@"driver_reattached"] isKindOfClass:NSNumber.class]) return nil;
+        ![report[@"captured_unix"] isKindOfClass:NSNumber.class]) return nil;
+    // An older native capture service boxed the C logical expression as 0 or 1.
+    NSNumber *restored = report[@"driver_reattached"];
+    if (![restored isKindOfClass:NSNumber.class] ||
+        (![restored isEqualToNumber:@NO] && ![restored isEqualToNumber:@YES])) return nil;
+    BOOL driverReattached = restored.boolValue;
     NSSet *fields = [NSSet setWithArray:@[@"version", @"device", @"usb_registry_id", @"captured_unix",
         @"mode", @"model", @"identity_redacted_hex", @"smart_data_hex", @"thresholds_hex",
         @"status_sense_hex", @"driver_reattached", @"notes"]];
     if (![[NSSet setWithArray:report.allKeys] isSubsetOfSet:fields] ||
         ![@[@"Sat16", @"Sat12"] containsObject:report[@"mode"] ?: NSNull.null] ||
         ![report[@"usb_registry_id"] isKindOfClass:NSNumber.class] ||
-        ![report[@"usb_registry_id"] unsignedLongLongValue] ||
-        CFGetTypeID((__bridge CFTypeRef)report[@"driver_reattached"]) != CFBooleanGetTypeID()) return nil;
+        ![report[@"usb_registry_id"] unsignedLongLongValue]) return nil;
     NSArray *notes = report[@"notes"];
     if (![notes isKindOfClass:NSArray.class] || notes.count > 16) return nil;
     for (id note in notes) {
@@ -300,6 +303,14 @@ NSDictionary *DBDecodeUSBSmart(NSDictionary *report, NSString *smartctl) {
     if ([response[@"temperature"] isKindOfClass:NSDictionary.class]) health[@"temperature_c"] = response[@"temperature"][@"current"];
     if ([response[@"power_on_time"] isKindOfClass:NSDictionary.class]) health[@"power_on_hours"] = response[@"power_on_time"][@"hours"];
     health[@"power_cycles"] = response[@"power_cycle_count"];
+    // ATA attribute IDs vary by model. Use the drive database's named counters.
+    for (NSString *name in @[@"Unsafe_Shutdown_Count", @"Unclean_Shutdown_Ct", @"Unexpected_Power_Loss",
+                             @"Unexpect_Power_Loss_Ct", @"Unexpect_Power_Loss", @"Unexpected_Power_Cycle"]) {
+        if (raw[name]) {
+            health[@"unsafe_shutdowns"] = raw[name];
+            break;
+        }
+    }
     NSNumber *average = raw[@"Average_Erase_Count"], *rated = raw[@"Max_Erase_Count_of_Spec"];
     if (average && average.doubleValue >= 0 && rated.doubleValue > 0)
         health[@"percentage_used"] = @(MIN(255.0, average.doubleValue / rated.doubleValue * 100));
@@ -308,9 +319,9 @@ NSDictionary *DBDecodeUSBSmart(NSDictionary *report, NSString *smartctl) {
     NSMutableArray *warnings = [notes mutableCopy];
     if (exitStatus & 4) [warnings addObject:@"Some optional offline decoder commands were unavailable."];
     if (!status) [warnings addObject:@"SMART RETURN STATUS was unavailable; overall health remains Unknown."];
-    if (![report[@"driver_reattached"] boolValue]) [warnings addObject:@"USB driver restoration was not confirmed. Reconnect the SSD."];
+    if (!driverReattached) [warnings addObject:@"USB driver restoration was not confirmed. Reconnect the SSD."];
     [warnings addObject:@"This is a captured snapshot, not live temperature or continuous monitoring."];
     return @{@"version":@1, @"captured_unix":report[@"captured_unix"], @"model":model,
              @"source":@"Direct USB BOT / SAT snapshot", @"health":health,
-             @"driver_reattached":report[@"driver_reattached"], @"warnings":warnings, @"ata_attributes":details};
+             @"driver_reattached":@(driverReattached), @"warnings":warnings, @"ata_attributes":details};
 }
