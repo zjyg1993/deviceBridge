@@ -203,6 +203,21 @@ int main(int argc,const char*argv[]){@autoreleasepool{
     hid[@"VendorID"]=@0x046d;hid[@"ProductID"]=@0xc54d;hid[@"PrimaryUsagePage"]=@0xff00;hid[@"PrimaryUsage"]=@1;hid[@"Product"]=@"PRO X2 SUPERSTRIKE";hid[@"ReportDescriptor"]=[NSData dataWithBytes:superstrikeDescriptor length:sizeof superstrikeDescriptor];
     ensure(receiverKind(hid)==BBReceiverLogitech,"2026 SUPERSTRIKE receiver does not depend on receiver word in product name");
     [hid removeObjectForKey:@"ReportDescriptor"];ensure(receiverKind(hid)==BBReceiverNone,"SUPERSTRIKE requires HID++ output descriptor");
+    uint8_t unnumberedDescriptor[]={0x75,8,0x95,32,0x81,2,0x91,2};
+    hid=[@{@"Transport":@"USB",@"VendorID":@0x05ac,@"ProductID":@0x024f,@"Product":@"AULA F108 Pro",
+          @"PrimaryUsagePage":@0xff60,@"PrimaryUsage":@0x61,
+          @"ReportDescriptor":[NSData dataWithBytes:unnumberedDescriptor length:sizeof unnumberedDescriptor]} mutableCopy];
+    ensure(receiverKind(hid)==BBReceiverUnnumberedBattery,"F108 Pro matches its vendor collection and name");
+    hid[@"Product"]=@"Apple Keyboard";
+    ensure(receiverKind(hid)==BBReceiverNone,"F108 Pro USB identity alone does not match unrelated keyboards");
+    hid[@"VendorID"]=@0x3434;hid[@"ProductID"]=@0xd026;
+    ensure([receiverProfile(hid)[@"category"] isEqual:@"Mouse"],"Nape Pro receiver classified as a mouse");
+    hid[@"ProductID"]=@0x0440;
+    ensure(receiverKind(hid)==BBReceiverNone,"Nape Pro cable excluded");
+    hid[@"ProductID"]=@0xd026;hid[@"Transport"]=@"Bluetooth";
+    ensure(receiverKind(hid)==BBReceiverNone,"Nape Pro Bluetooth excluded from receiver path");
+    hid[@"Transport"]=@"USB";hid[@"PrimaryUsage"]=@1;
+    ensure(receiverKind(hid)==BBReceiverNone,"Nape Pro unrelated HID collection excluded");
     BBFakeCompxChannel*compx=[BBFakeCompxChannel new];
     NSNumber *compxOnline=nil;
     ensure(BBCompxBattery(compx,&compxOnline)==nil&&[compxOnline isEqual:@NO]&&[compx.commands isEqual:@[@3]],"offline Compx receiver never queried for cached battery");

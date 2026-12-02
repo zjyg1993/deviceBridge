@@ -1,6 +1,42 @@
-// Receiver profiles researched through 2026-11-16. Included after BBReceiverKind.
+// Included after BBReceiverKind.
 // Require a known RF receiver ID AND its battery-control collection; never match
 // an entire vendor or use a mouse/keyboard input collection as protocol evidence.
+static NSDictionary *BBUnnumberedReceiverProfile(NSDictionary *p) {
+    unsigned vid=[p[@"VendorID"] unsignedIntValue], pid=[p[@"ProductID"] unsignedIntValue];
+    unsigned page=[p[@"PrimaryUsagePage"] unsignedIntValue], usage=[p[@"PrimaryUsage"] unsignedIntValue];
+    NSString *name=nil, *category=@"Keyboard";
+    BBReceiverBatteryProtocol protocol=BBReceiverBatterySonix;
+    if(page==0xff60&&usage==0x61){
+        if(vid==0x0c45&&pid==0xfefe)name=@"AULA / EWEADN SONiX Receiver";
+        if(vid==0x0c45&&pid==0xfdfd)name=@"AJAZZ AK820 Pro";
+        if(vid==0x05ac&&pid==0x024f&&[p[@"Product"] isKindOfClass:NSString.class]&&
+           [p[@"Product"] rangeOfString:@"F108\\s*Pro" options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location!=NSNotFound)
+            name=@"AULA F108 Pro";
+        if(vid==0x3434&&pid==0xd026){
+            name=@"Keychron Nape Pro";
+            category=@"Mouse";
+            protocol=BBReceiverBatteryNapePro;
+        }
+    }else if(vid==0x0c45&&pid==0xfefc&&page==0xff80&&usage==1){
+        name=@"AJAZZ AK820 MAX / AULA F87 Pro V2C Receiver";
+        protocol=BBReceiverBatteryAulaHub;
+    }else if(vid==0x1b1c&&page==0xff42&&usage==1){
+        switch(pid){
+            case 0x2b07: name=@"Corsair K65 PLUS Wireless"; break;
+            case 0x1b7f: case 0x1bdc: case 0x1ba6:
+                name=@"Corsair SLIPSTREAM Mouse Receiver";
+                category=@"Mouse";
+                break;
+        }
+        protocol=BBReceiverBatterySlipstream;
+    }
+    if(!name)return nil;
+    NSData *descriptor=p[@"ReportDescriptor"];
+    NSUInteger length=BBReceiverBatteryReportLength(protocol);
+    if(!BBHIDReportMatches(descriptor,0,9,length)||!BBHIDReportMatches(descriptor,0,8,length))return nil;
+    return @{@"kind":@(BBReceiverUnnumberedBattery),@"name":name,@"category":category,@"protocol":@(protocol)};
+}
+
 static NSDictionary *BBModernReceiverProfile(NSDictionary*p){
     if(![p[@"Transport"] isEqual:@"USB"])return nil;
     unsigned vid=[p[@"VendorID"] intValue],pid=[p[@"ProductID"] intValue];
@@ -43,5 +79,5 @@ static NSDictionary *BBModernReceiverProfile(NSDictionary*p){
         if(pid==0x1ace&&p[@"LocationID"]&&page==0xff02&&usage==1&&BBHIDReportMatches(desc,1,9,63)&&BBHIDReportMatches(desc,1,8,63))
             return @{@"kind":@(BBReceiverASUSOmni),@"name":@"ASUS ROG OMNI Keyboard",@"category":@"Keyboard"};
     }
-    return nil;
+    return BBUnnumberedReceiverProfile(p);
 }

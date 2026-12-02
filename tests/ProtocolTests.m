@@ -154,5 +154,28 @@ pair[5]=0x10;pair[6]=0x1c;require([BBASUSPairedKeyboard([NSData dataWithBytes:pa
 pair[9]=0x24;pair[10]=0x1c;require(!BBASUSPairedKeyboard([NSData dataWithBytes:pair length:64],1),@"ASUS ambiguous paired keyboard list rejected");pair[9]=0;pair[10]=0;
 pair[5]=0xff;pair[6]=0xff;require(!BBASUSPairedKeyboard([NSData dataWithBytes:pair length:64],1),@"ASUS unknown paired model not guessed");
 require(!BBCompxDecode(nil,8,4)&&!BBMchoseDecode(nil,0x11)&&!BBATKKeyboardDecode(nil,4,1)&&!BBASUSDecode(nil,2,YES)&&!BBASUSPairedKeyboard(nil,1),@"2026 protocol decoders reject missing data");
+q=BBReceiverBatteryQuery(BBReceiverBatterySonix);b=q.bytes;
+require(q.length==32&&b[0]==0x20&&b[1]==1&&b[31]==0x21,@"SONiX sends an unnumbered 32-byte getter with checksum");
+uint8_t sonix[32]={0x20,1,0,33};
+d=BBReceiverBatteryDecode([NSData dataWithBytes:sonix length:sizeof sonix],BBReceiverBatterySonix);
+require([d[@"percent"] intValue]==33&&!d[@"charging"],@"SONiX reading does not infer charging");
+uint8_t aulaHub[32]={0x55,0x10};
+aulaHub[25]=82;
+require([BBReceiverBatteryDecode([NSData dataWithBytes:aulaHub length:sizeof aulaHub],BBReceiverBatteryAulaHub)[@"percent"] intValue]==82,
+        @"AULA HUB uses its own reply layout");
+require(!BBReceiverBatteryDecode([NSData dataWithBytes:aulaHub length:sizeof aulaHub],BBReceiverBatterySonix),@"SONiX layouts cannot be mixed");
+uint8_t slipstream[64]={1,2,0,0x26,0x02};
+require([BBReceiverBatteryDecode([NSData dataWithBytes:slipstream length:sizeof slipstream],BBReceiverBatterySlipstream)[@"percent"] intValue]==55,
+        @"SLIPSTREAM receiver routes and scales the power property");
+slipstream[2]=5;
+require(!BBReceiverBatteryDecode([NSData dataWithBytes:slipstream length:sizeof slipstream],BBReceiverBatterySlipstream),@"SLIPSTREAM offline response ignored");
+uint8_t napeLink[32]={0xb2};
+napeLink[14]=0x40;napeLink[15]=4;napeLink[16]=1;
+require(BBNapeProIsLinked([NSData dataWithBytes:napeLink length:sizeof napeLink]),@"Nape Pro can be found in the third receiver slot");
+napeLink[16]=0;
+require(!BBNapeProIsLinked([NSData dataWithBytes:napeLink length:sizeof napeLink]),@"Unlinked Nape Pro is ignored");
+uint8_t napeBattery[32]={0xa7,0x31,71,1};
+d=BBReceiverBatteryDecode([NSData dataWithBytes:napeBattery length:sizeof napeBattery],BBReceiverBatteryNapePro);
+require([d[@"percent"] intValue]==71&&[d[@"charging"] boolValue],@"Nape Pro live battery and charging");
 printf("PASS: %u protocol checks\n",checks);
 }}

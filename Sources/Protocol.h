@@ -32,3 +32,15 @@ FOUNDATION_EXPORT NSData *BBASUSQuery(BOOL keyboard);
 FOUNDATION_EXPORT NSDictionary *BBASUSDecode(NSData *report, uint8_t reportID, BOOL keyboard);
 FOUNDATION_EXPORT NSData *BBASUSPairQuery(void);
 FOUNDATION_EXPORT NSDictionary *BBASUSPairedKeyboard(NSData *report, uint8_t reportID);
+
+typedef NS_ENUM(NSUInteger, BBReceiverBatteryProtocol) {
+    BBReceiverBatterySonix,
+    BBReceiverBatteryAulaHub,
+    BBReceiverBatterySlipstream,
+    BBReceiverBatteryNapePro,
+};
+FOUNDATION_EXPORT NSUInteger BBReceiverBatteryReportLength(BBReceiverBatteryProtocol protocol);
+FOUNDATION_EXPORT NSData *BBReceiverBatteryQuery(BBReceiverBatteryProtocol protocol);
+FOUNDATION_EXPORT NSDictionary *BBReceiverBatteryDecode(NSData *report, BBReceiverBatteryProtocol protocol);
+FOUNDATION_EXPORT NSData *BBNapeProLinkQuery(void);
+FOUNDATION_EXPORT BOOL BBNapeProIsLinked(NSData *report);

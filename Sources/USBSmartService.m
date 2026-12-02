@@ -1,4 +1,4 @@
-#import <Foundation/Foundation.h>
+#import "USBSmart.h"
 #import <launch.h>
 #import <fcntl.h>
 #import <poll.h>
@@ -37,7 +37,8 @@ static void DBServe(int connection, uid_t owner, NSString *helper) {
     }
     if (length == sizeof message) return;
     NSString *request = [[NSString alloc] initWithBytes:message length:length encoding:NSASCIIStringEncoding];
-    if ([request isEqual:@"status\n"]) {
+    // Keep the old status request usable by earlier app versions.
+    if ([request isEqual:@"status\n"] || [request isEqual:DBUSBSmartNativeStatusRequest]) {
         DBWriteAll(connection, [@"DeviceBridge USB SMART 1\n" dataUsingEncoding:NSASCIIStringEncoding]);
         return;
     }

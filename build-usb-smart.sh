@@ -50,26 +50,17 @@ build_smartctl() {
 build_libusb > "${work}/usb.log" 2>&1 & usb_pid=$!
 build_smartctl > "${work}/smart.log" 2>&1 & smart_pid=$!
 wait "${usb_pid}" || { cat "${work}/usb.log"; wait "${smart_pid}" || true; exit 1; }
-cat > "${work}/libusb.toml" <<CONFIG
-[target.aarch64-apple-darwin."usb-1.0"]
-rustc-link-search = ["${out}/libusb/lib"]
-rustc-link-lib = ["dylib=usb-1.0"]
-version_number = "1.0.30"
-[target.x86_64-apple-darwin."usb-1.0"]
-rustc-link-search = ["${out}/libusb/lib"]
-rustc-link-lib = ["dylib=usb-1.0"]
-version_number = "1.0.30"
-CONFIG
-export CARGO_TARGET_DIR="${out}/cargo"
-export RUSTFLAGS='-C link-arg=-Wl,-rpath,@loader_path/../Frameworks'
 wait "${smart_pid}" || { cat "${work}/smart.log"; exit 1; }
-cargo --config "${work}/libusb.toml" build --manifest-path "${source_dir}/Cargo.toml" --locked --release --target aarch64-apple-darwin --target x86_64-apple-darwin
 
 helpers="${bundle}/Contents/Helpers"
 frameworks="${bundle}/Contents/Frameworks"
 resources="${bundle}/Contents/Resources/USBSmartSources"
 mkdir -p "${helpers}" "${frameworks}" "${resources}"
-lipo -create "${CARGO_TARGET_DIR}"/{aarch64,x86_64}-apple-darwin/release/devicebridge-usb-smart -output "${helpers}/devicebridge-usb-smart"
+clang -fobjc-arc -fblocks -O2 -Wall -Wextra -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 \
+  -framework Foundation -framework IOKit -framework DiskArbitration \
+  -I "${out}/libusb/include/libusb-1.0" -L "${out}/libusb/lib" -lusb-1.0 \
+  -Wl,-rpath,@loader_path/../Frameworks \
+  "${root}/Sources/USBSmartTool.m" "${root}/Sources/USBSmartSAT.m" -o "${helpers}/devicebridge-usb-smart"
 cp "${work}/smartctl" "${helpers}/smartctl"
 cp "${out}/libusb/lib/libusb-1.0.0.dylib" "${frameworks}/"
 cp "${cache}/${usb_archive}" "${cache}/${smart_archive}" "${0:A}" "${resources}/"

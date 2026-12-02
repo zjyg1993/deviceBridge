@@ -16,9 +16,9 @@
 
 DeviceBridge 是轻量的 macOS 原生菜单栏应用，提供无线外设电量桥接、外接显示器 DDC 控制和硬盘监控。
 
-- **多品牌 2.4G 协议**：覆盖罗技、雷蛇、华硕 ROG、迈从、Pulsar、ATK / VXE、Corsair、LAMZU、WLmouse 等指定接收器，具体范围见下表。
+- **多品牌 2.4G 协议**：覆盖罗技、雷蛇、华硕 ROG、迈从、Pulsar、ATK / VXE、Corsair、LAMZU、WLmouse 等指定接收器，具体范围见设备支持树。
 - **查看外设电量**：在设备列表中查看电量、连接状态和设备支持的充电状态。
-- **飞智手柄电量**：支持读取 macOS 能报告电量的飞智蓝牙手柄，包括显示为「Pro Controller」的 Switch Pro 兼容模式。读取成功后默认发布到系统外设电源列表，可在手柄行关闭「映射」。
+- **蓝牙手柄电量**：读取 macOS Game Controller 提供的电量，涵盖系统能确认蓝牙连接的兼容手柄。读取成功后默认发布到系统外设电源列表，可在手柄行关闭「映射」。
 - **接入系统电池组件**：打开设备行右侧的「映射」开关，将有效电量发布到 macOS 外设电源列表；组件是否展示、刷新时机与图标由系统决定。
 - **自动更新与手动刷新**：在主界面的「更新频率」中可选择每 5 分钟、30 分钟、1 小时、2 小时或 3 小时刷新，默认每 1 小时。更改周期后会立即请求一次 2.4G 设备电量刷新，也可点击设备行的刷新按钮单独读取。设备仍在线时，读取失败会保留上次成功读取的电量和时间。2.4G 查询失败后约 30 秒重试。尚未获得读数时显示「—」。
 - **按连接显示设备**：主界面只列出当前检测到的设备。断开时从列表隐藏，重连后沿用原有的电量映射设置。
@@ -39,7 +39,67 @@ DeviceBridge 是轻量的 macOS 原生菜单栏应用，提供无线外设电量
 
 ## 2. 支持设备及型号
 
-键鼠电量支持下表列出的 **USB 2.4G 接收器连接**。
+### 1.3.5 设备支持树
+
+**实测**表示本项目已有设备读数记录，**预览**表示已接入协议、待实机验证，**系统上报**表示读数由 macOS 提供，**识别入口**表示可以识别接收器，实际读数需通过协议探测。
+
+```text
+DeviceBridge 1.3.5
+├── 无线设备
+│   ├── 蓝牙手柄 · 系统上报
+│   │   ├── 飞智、Switch Pro 兼容模式（系统可能显示为 Pro Controller）
+│   │   ├── Xbox 无线手柄
+│   │   ├── PlayStation DualSense、DualSense Edge、DualShock 4
+│   │   └── 其他 macOS Game Controller 可识别并上报电量的蓝牙手柄
+│   └── 键鼠 · USB 2.4G 接收器
+│       ├── 已有实测记录
+│       │   ├── Logitech G304 X LIGHTSPEED
+│       │   ├── MCHOSE K87 V3
+│       │   └── XUNSHE / YJX A8A5:2255（实验性，具体型号未确认）
+│       ├── Logitech HID++ 2.0 · 识别入口
+│       │   ├── PRO X2 SUPERSTRIKE 接收器 046D:C54D
+│       │   └── 部分支持 0x1000 / 0x1004 电量功能的键鼠
+│       ├── 鼠标、轨迹球 · 预览
+│       │   ├── AULA SC580（3311 / 3315 传感器版，089D:062F）
+│       │   ├── Razer Viper V2 / V3 / V4 Pro、Viper Mini Signature Edition
+│       │   │   DeathAdder V3 Pro / V3 HyperSpeed / V4 Pro（含 Carbon Fiber）
+│       │   │   Basilisk V3 Pro / 35K（含 Phantom Green）、Cobra Pro
+│       │   ├── SteelSeries Aerox 3 / 5 / 9 Wireless（含对应的联名版本）
+│       │   ├── Keychron M5 / M6 8K（Ultra-Link 8K，3434:D028）
+│       │   │   Nape Pro（Link-KM，3434:D026）
+│       │   ├── Glorious Model O Wireless（258A:2022）
+│       │   ├── ASUS ROG Harpe II Ace / Extreme（SpeedNova 8K，0B05:1AD0）
+│       │   ├── MCHOSE A7 V2 Ultra、L7 / M7 接收器族、A5 Pro Max 1K / 4K
+│       │   ├── Pulsar X2 CrazyLight Mini、X2 V2 / X2H / X2A / Xlite V3
+│       │   ├── ATK X1 Pro 1K、Fire X 8K；VXE R1 SE+ / R1 Pro Max
+│       │   │   VGN Dragonfly 4K 接收器
+│       │   ├── Corsair SABRE v2 PRO ULTRALIGHT（2B2A）
+│       │   │   Dark Core RGB Pro SE / M75 Wireless / M65 RGB Ultra Wireless
+│       │   │   对应的 SLIPSTREAM 接收器（1B7F / 1BDC / 1BA6）
+│       │   ├── LAMZU Maya X 8K；WLmouse Beast X / Max / Mini Pro
+│       │   └── Hitscan Hyperlight；Teevolution Terra Pro
+│       └── 键盘 · 预览
+│           ├── AULA F75（3554:FA09）、F108 Pro、F87 Pro V2C
+│           │   部分 AULA / EWEADN SONiX 接收器
+│           ├── AJAZZ AK820 Pro / AK820 MAX
+│           ├── Razer BlackWidow V3 Pro / V3 Mini HyperSpeed /
+│           │   V4 Mini HyperSpeed / V4 Tenkeyless HyperSpeed
+│           │   DeathStalker V2 Pro / TKL
+│           ├── ASUS ROG OMNI（0B05:1ACE）
+│           │   Azoth、Azoth Extreme / SE、Azoth 96 HE / Lite、Azoth X、
+│           │   Falcata、Strix Scope II 96 Wireless、Strix Morph 96 Wireless
+│           ├── ATK V75X（320F:5088）
+│           └── Corsair K65 PLUS Wireless（1B1C:2B07）
+├── 硬盘
+│   ├── 内置硬盘 · macOS 提供容量与 SMART 指标
+│   └── 外置 USB–SATA · SSK 硬盘盒 152d:0580 支持授权后读取 SMART
+└── 外接显示器 · 按连接链路探测 DDC/CI 亮度与音量
+```
+
+2.4G 设备按接收器和 HID 接口匹配。共享接收器可能显示设备族名称，支持范围以实际接收器为准。电量百分比与充电状态由设备协议决定。详见 [接收器 VID/PID、连接方式及协议说明](docs/WIRELESS-RECEIVERS.md)。
+
+<details>
+<summary>查看键鼠型号与验证细节</summary>
 
 | 品牌 | 型号 / 设备族 | 支持状态 |
 | --- | --- | --- |
@@ -59,15 +119,20 @@ DeviceBridge 是轻量的 macOS 原生菜单栏应用，提供无线外设电量
 | Pulsar | **X2 CrazyLight Mini**；**X2 V2 / X2H / X2A / Xlite V3 的指定 1K / 4K 接收器族** | 新增在线状态与电量查询，预览适配；不代表所有 CrazyLight 尺寸、SKU 均兼容，尚未实机验证 |
 | ATK / VXE / VGN | **ATK X1 Pro 1K、Fire X 8K、VXE R1 SE+、R1 Pro Max、VGN Dragonfly 4K 接收器** | 新增 Compx 只读查询，预览适配，尚未实机验证 |
 | ATK | **V75X 键盘**，`320F:5088` 且产品名 `ATK V75X 2.4G Dongle` | 新增键盘电量与充电状态，校验请求序号，预览适配，尚未实机验证 |
-| Corsair | **SABRE v2 PRO ULTRALIGHT**，接收器 `1B1C:2B2A` | 新增 Compx 接收器协议，预览适配，尚未实机验证；不扩展到其他 iCUE / SLIPSTREAM 设备 |
+| Corsair | **SABRE v2 PRO ULTRALIGHT**，接收器 `1B1C:2B2A` | Compx 接收器协议，预览适配，尚未实机验证 |
 | LAMZU / WLmouse | **Maya X 8K；Beast X、Beast X Max、Beast X Mini Pro** | 新增指定接收器 Feature 电量查询，预览适配，尚未实机验证 |
 | Hitscan / Teevolution | **Hyperlight / Terra Pro** 的指定接收器 | 新增在线状态及电量查询，预览适配，尚未实机验证 |
 | Logitech / 罗技 | **PRO X2 SUPERSTRIKE**，接收器 `046D:C54D` | 新增不依赖产品名的 HID++ 接收器识别入口；电量功能仍需实际探测与实机验证，尚不承诺兼容 |
 | Logitech / 罗技 | 部分支持 HID++ 2.0 电量功能 `0x1000 / 0x1004` 的键鼠 | 已实现通用探测，需逐设备验证 USB 接收器链路 |
+| Corsair | **K65 PLUS Wireless**；**Dark Core RGB Pro SE、M75 Wireless、M65 RGB Ultra Wireless** 的指定 SLIPSTREAM 接收器 | 预览适配，读取电量百分比 |
+| AULA / EWEADN / AJAZZ | **F108 Pro、F87 Pro V2C、AK820 Pro、AK820 MAX**，以及使用指定 SONiX 接收器的部分狼蛛和前行者键盘 | 预览适配，读取电量百分比。共享接收器显示设备族 |
+| Keychron | **Nape Pro**，经 Link-KM 接收器 `3434:D026` | 预览适配，确认轨迹球已连接后读取电量及充电状态 |
+
+</details>
 
 ### 蓝牙手柄
 
-在 macOS 的蓝牙设置中配对兼容手柄后，打开 DeviceBridge 的「无线设备」分组查看电量。支持 macOS Game Controller 能识别并报告电量的飞智蓝牙手柄，以及系统识别为 Switch Pro Controller、显示为「Pro Controller」的蓝牙连接。手柄电量功能仅适用于蓝牙连接。
+在 macOS 的蓝牙设置中配对手柄后，打开 DeviceBridge 的「无线设备」分组。DeviceBridge 使用系统 Game Controller 接口读取电量，并通过 HID 产品名确认蓝牙连接。除了飞智和 Switch Pro 兼容模式，Xbox 无线手柄、DualSense、DualSense Edge、DualShock 4 等兼容型号也可使用此路径。新增型号仍需实机确认系统是否上报电量。
 
 手柄行显示蓝牙连接状态和电量百分比。系统尚未提供有效电量时，行内显示「等待电量」和「—」。手柄的「映射」开关默认开启，可随时关闭。
 
@@ -79,7 +144,9 @@ DeviceBridge 是轻量的 macOS 原生菜单栏应用，提供无线外设电量
 
 外置 USB–SATA 硬盘的插入时读取默认开启。首次启动时可进行一次管理员授权，安装后台组件。也可稍后从菜单栏选择「授权外置硬盘 SMART」。此后接入 SSK USB–SATA 硬盘盒（USB ID `152d:0580`），DeviceBridge 会在卷首次挂载前采集一次，随后继续挂载，无需再次授权。界面显示采集时间，以及可读取的温度、通电时长、通电次数、剩余寿命和累计写入及读取量。收到明确的 SMART 整体判定时，还会显示「正常」或「异常」。
 
-采集使用 SSD Scope for Mac 的只读 USB 直通实现，无需额外安装应用或系统扩展。未授权时，硬盘按系统默认方式挂载；采集失败后也会继续尝试挂载。授权后，已连接的 SSK 硬盘盒也可点击右栏的「读取 SMART」。DeviceBridge 会尝试安全卸载目标盘，读取后恢复原先挂载的卷。若卷仍被占用，会停止采集并提示。手动卸载、读取和重新挂载流程尚待实机验证。
+采集使用从 SSD Scope for Mac 移植的 Objective-C/C 只读 USB 直通实现，无需额外安装应用或系统扩展。未授权时，硬盘按系统默认方式挂载；采集失败后也会继续尝试挂载。授权后，已连接的 SSK 硬盘盒也可点击右栏的「读取 SMART」。DeviceBridge 会尝试安全卸载目标盘，读取后恢复原先挂载的卷。若卷仍被占用，会停止采集并提示。手动卸载、读取和重新挂载流程尚待实机验证。
+
+从旧版升级到原生 SMART 辅助程序后，通过菜单栏「授权外置硬盘 SMART」一次性更新已安装的后台组件。
 
 <p align="center"><img src="./docs/assets/drive-layout.png" width="760" alt="硬盘分组三栏布局，SSK 硬盘右侧显示读取 SMART 和弹出按钮"></p>
 

@@ -160,6 +160,80 @@ static NSDictionary *BBPercentage(uint8_t level,BOOL charging,NSString *name) {
     NSMutableDictionary*r=[@{@"percent":@(level),@"charging":@(charging),@"full":@(level==100&&!charging),@"approximate":@NO} mutableCopy];
     if(name)r[@"name"]=name;return r;
 }
+
+NSUInteger BBReceiverBatteryReportLength(BBReceiverBatteryProtocol protocol) {
+    return protocol == BBReceiverBatterySlipstream ? 64 : 32;
+}
+
+NSData *BBReceiverBatteryQuery(BBReceiverBatteryProtocol protocol) {
+    // Unnumbered reports omit hidapi's leading zero when sent through IOHID.
+    uint8_t payload[64] = {0};
+    switch (protocol) {
+        case BBReceiverBatterySonix:
+            payload[0] = 0x20;
+            payload[1] = 0x01;
+            payload[31] = 0x21; // Sum of the preceding bytes.
+            break;
+        case BBReceiverBatteryAulaHub:
+            payload[0] = 0xaa;
+            payload[1] = 0x10;
+            break;
+        case BBReceiverBatterySlipstream:
+            payload[0] = 0x09; // Peripheral behind the receiver.
+            payload[1] = 0x02; // Get property.
+            payload[2] = 0x0f; // Battery level.
+            break;
+        case BBReceiverBatteryNapePro:
+            payload[0] = 0xa7;
+            payload[1] = 0x31;
+            break;
+    }
+    return [NSData dataWithBytes:payload length:BBReceiverBatteryReportLength(protocol)];
+}
+
+NSDictionary *BBReceiverBatteryDecode(NSData *report, BBReceiverBatteryProtocol protocol) {
+    if (report.length != BBReceiverBatteryReportLength(protocol)) return nil;
+    const uint8_t *bytes = report.bytes;
+    unsigned percent;
+    switch (protocol) {
+        case BBReceiverBatterySonix:
+            if (bytes[0] != 0x20 || bytes[1] != 0x01 || bytes[2] != 0) return nil;
+            percent = bytes[3];
+            break;
+        case BBReceiverBatteryAulaHub:
+            if (bytes[0] != 0x55 || bytes[1] != 0x10) return nil;
+            percent = bytes[25];
+            break;
+        case BBReceiverBatterySlipstream: {
+            if (bytes[0] != 0x01 || bytes[1] != 0x02 || bytes[2] != 0) return nil;
+            unsigned tenths = bytes[3] | (bytes[4] << 8);
+            if (tenths == 0 || tenths > 1000) return nil;
+            return @{@"percent":@((tenths + 5) / 10)};
+        }
+        case BBReceiverBatteryNapePro:
+            if (bytes[0] != 0xa7 || bytes[1] != 0x31 || bytes[2] == 0 || bytes[3] > 1) return nil;
+            return BBPercentage(bytes[2], bytes[3] == 1, nil);
+        default:
+            return nil;
+    }
+    if (percent == 0 || percent > 100) return nil;
+    return @{@"percent":@(percent)};
+}
+
+NSData *BBNapeProLinkQuery(void) {
+    uint8_t payload[32] = {0xb2};
+    return [NSData dataWithBytes:payload length:sizeof payload];
+}
+
+BOOL BBNapeProIsLinked(NSData *report) {
+    if (report.length != 32) return NO;
+    const uint8_t *bytes = report.bytes;
+    if (bytes[0] != 0xb2) return NO;
+    for (NSUInteger offset = 2; offset <= 12; offset += 5) {
+        if (bytes[offset + 2] == 0x40 && bytes[offset + 3] == 0x04 && bytes[offset + 4] == 1) return YES;
+    }
+    return NO;
+}
 NSData *BBCompxQuery(uint8_t command) {
     if(command!=3&&command!=4)return nil;
     // The 17-byte wire frame includes ID 08; IOHID payload excludes that ID.

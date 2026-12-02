@@ -55,7 +55,7 @@ static NSDictionary *property(IOHIDDeviceRef d){
 }
 // USB describes the host connection, not whether the peripheral is wireless.
 // Only admit interfaces belonging to a receiver whose protocol we recognize.
-typedef NS_ENUM(NSUInteger, BBReceiverKind) { BBReceiverNone, BBReceiverQHW, BBReceiverLogitech, BBReceiverYJX, BBReceiverAulaF75, BBReceiverAulaSC580, BBReceiverRazer, BBReceiverKeychron, BBReceiverGlorious, BBReceiverSteelSeries, BBReceiverCompx, BBReceiverMchose, BBReceiverATKKeyboard, BBReceiverASUSMouse, BBReceiverASUSOmni };
+typedef NS_ENUM(NSUInteger, BBReceiverKind) { BBReceiverNone, BBReceiverQHW, BBReceiverLogitech, BBReceiverYJX, BBReceiverAulaF75, BBReceiverAulaSC580, BBReceiverRazer, BBReceiverKeychron, BBReceiverGlorious, BBReceiverSteelSeries, BBReceiverCompx, BBReceiverMchose, BBReceiverATKKeyboard, BBReceiverASUSMouse, BBReceiverASUSOmni, BBReceiverUnnumberedBattery };
 #import "ModernReceivers.h"
 // Exact receiver IDs only. Wired IDs and Bluetooth transports are deliberately absent.
 static NSDictionary *receiverProfile(NSDictionary*p){
@@ -148,6 +148,7 @@ static void reportCallback(void *ctx,IOReturn result,void *sender,IOHIDReportTyp
         case BBReceiverAulaF75:ids=@[@0x13];break;
         case BBReceiverKeychron:ids=@[@0xb4];break;
         case BBReceiverSteelSeries:ids=@[@0];break;
+        case BBReceiverUnnumberedBattery:ids=@[@0];break;
         case BBReceiverCompx:ids=@[@8];break;
         case BBReceiverATKKeyboard:ids=@[@4];break;
         case BBReceiverASUSMouse:ids=@[@3];break;
@@ -211,6 +212,31 @@ static void reportCallback(void *ctx,IOReturn result,void *sender,IOHIDReportTyp
 }
 - (void)dealloc {if(_opened){IOHIDDeviceRegisterInputReportCallback(_device,_buffer,sizeof(_buffer),NULL,NULL);IOHIDDeviceUnscheduleFromRunLoop(_device,CFRunLoopGetCurrent(),kCFRunLoopDefaultMode);IOHIDDeviceClose(_device,0);}if(_device)CFRelease(_device);}
 @end
+
+static NSDictionary *BBReadUnnumberedBattery(BBChannel *channel, BBReceiverBatteryProtocol protocol) {
+    if(protocol==BBReceiverBatteryNapePro&&
+       ![channel exchange:0 payload:BBNapeProLinkQuery() matching:^BOOL(NSDictionary *frame){
+           return BBNapeProIsLinked(frame[@"data"]);
+       }])return nil;
+
+    NSData *query=BBReceiverBatteryQuery(protocol);
+    __block NSDictionary *reading=nil;
+    NSDictionary *reply=[channel exchange:0 payload:query matching:^BOOL(NSDictionary *frame){
+        reading=BBReceiverBatteryDecode(frame[@"data"],protocol);
+        return reading!=nil;
+    }];
+    if(!reply||protocol!=BBReceiverBatterySlipstream)return reading;
+
+    // Slipstream replies echo GET but not the property. Confirm the raw value
+    // with a second read so unrelated GET replies do not easily pass as battery.
+    NSData *value=[reply[@"data"] subdataWithRange:NSMakeRange(3,2)];
+    NSDictionary *confirmation=[channel exchange:0 payload:query matching:^BOOL(NSDictionary *frame){
+        NSData *data=frame[@"data"];
+        return BBReceiverBatteryDecode(data,protocol)&&
+            [[data subdataWithRange:NSMakeRange(3,2)] isEqualToData:value];
+    }];
+    return confirmation?reading:nil;
+}
 
 static NSDictionary *BBCompxBattery(BBChannel*c, NSNumber **online){
     __block NSDictionary*link=nil,*reading=nil;
@@ -337,6 +363,10 @@ static BOOL mappingEnabled(NSString *identity, NSString *category){
     return choice?choice.boolValue:BBGameControllerCategory(category);
 }
 
+static NSString *BBControllerNameKey(NSString *name) {
+    return [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+}
+
 static NSDictionary<NSString*,NSString*> *BBControllerTransports(void) {
     NSMutableDictionary *transports=[NSMutableDictionary new];
     io_iterator_t iterator=IO_OBJECT_NULL;
@@ -346,8 +376,12 @@ static NSDictionary<NSString*,NSString*> *BBControllerTransports(void) {
         NSString *transport=CFBridgingRelease(IORegistryEntryCreateCFProperty(service,CFSTR("Transport"),kCFAllocatorDefault,0));
         IOObjectRelease(service);
         if(![name isKindOfClass:NSString.class]||![transport isKindOfClass:NSString.class])continue;
-        if(!transports[name])transports[name]=transport;
-        else if(![transports[name] isEqual:transport])transports[name]=@"";
+        NSString *key=BBControllerNameKey(name);
+        if(!key.length)continue;
+        // Classic and LE both satisfy the Bluetooth-only requirement.
+        NSString *connection=[transport hasPrefix:@"Bluetooth"]?@"Bluetooth":@"Other";
+        if(!transports[key])transports[key]=connection;
+        else if(![transports[key] isEqual:connection])transports[key]=@"";
     }
     IOObjectRelease(iterator);
     return transports;
@@ -362,10 +396,7 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
     for(GCController *controller in controllers){
         NSString *name=controller.vendorName;
         if(!name.length||controller.isSnapshot)continue;
-        BOOL flydigi=[name rangeOfString:@"Flydigi" options:NSCaseInsensitiveSearch].location!=NSNotFound;
-        BOOL switchPro=[name isEqual:@"Pro Controller"]&&[controller.productCategory isEqual:@"Switch Pro Controller"];
-        if(!flydigi&&!switchPro)continue;
-        if(![transports[name] hasPrefix:@"Bluetooth"])continue;
+        if(![transports[BBControllerNameKey(name)] isEqual:@"Bluetooth"])continue;
         GCDeviceBattery *battery=controller.battery;
         NSUInteger index=[occurrences[name] unsignedIntegerValue];
         occurrences[name]=@(index+1);
@@ -477,7 +508,13 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
         NSString*name=qhw?@"MCHOSE K87 V3":(yjx?@"USB Receiver (YJX)":p[@"Product"]?:@"Logitech Receiver");
         if(aulaF75)name=@"AULA F75";if(aulaSC580)name=@"AULA SC580";
         NSDictionary*profile=receiverProfile(p);
-        if(profile){name=profile[@"name"];[self remember:logicalID(physical,0) physical:physical name:name category:profile[@"category"]];}
+        BBReceiverBatteryProtocol protocol=[profile[@"protocol"] unsignedIntegerValue];
+        if(profile){
+            name=profile[@"name"];
+            // Link-KM can be paired with models other than Nape Pro.
+            if(kind!=BBReceiverUnnumberedBattery||protocol!=BBReceiverBatteryNapePro)
+                [self remember:logicalID(physical,0) physical:physical name:name category:profile[@"category"]];
+        }
         if(qhw)[self remember:logicalID(physical,0) physical:physical name:name category:@"Keyboard"];
         if(aulaF75||aulaSC580)[self remember:logicalID(physical,0) physical:physical name:name category:aulaF75?@"Keyboard":@"Mouse"];
         BOOL targeted=NO;for(NSString*identity in targets)if([identity hasPrefix:[NSString stringWithFormat:@"local.batterybridge.%@.",physical]]){targeted=YES;break;}
@@ -582,6 +619,9 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
                     uint16_t seq=1+arc4random_uniform(65535);
                     [c exchange:4 payload:BBATKKeyboardQuery(seq) matching:^BOOL(NSDictionary*f){reading=BBATKKeyboardDecode(f[@"data"],[f[@"id"] intValue],seq);return reading!=nil;}];
                 }else if(kind==BBReceiverASUSMouse)[c exchange:3 payload:BBASUSQuery(NO) matching:^BOOL(NSDictionary*f){reading=BBASUSDecode(f[@"data"],[f[@"id"] intValue],NO);return reading!=nil;}];
+                else if(kind==BBReceiverUnnumberedBattery){
+                    reading=BBReadUnnumberedBattery(c,protocol);
+                }
                 else if(kind==BBReceiverGlorious)reading=BBGloriousDecode([c featureQuery:BBGloriousQuery() delay:0.1]);
                 else if(kind==BBReceiverKeychron)[c exchange:0xb3 payload:BBKeychronQuery() matching:^BOOL(NSDictionary*f){reading=BBKeychronDecode(f[@"data"],[f[@"id"] intValue]);return reading!=nil;}];
                 else if(kind==BBReceiverSteelSeries)[c exchange:0 payload:BBSteelSeriesQuery() matching:^BOOL(NSDictionary*f){if([f[@"id"] intValue]!=0)return NO;reading=BBSteelSeriesDecode(f[@"data"]);return reading!=nil;}];
@@ -643,7 +683,7 @@ static NSArray<NSDictionary*> *BBControllerReadings(void) {
         NSString*state=published?@"已映射到系统电量":(fresh?(selected?@"等待系统接收":@"已读取，未选择映射"):(sample?@"显示上次读取的电量":@"等待有效电量"));
         if(_errors[physical])state=[state stringByAppendingFormat:@"；%@",_errors[physical]];
         NSMutableDictionary*row=[info mutableCopy];row[@"selectable"]=@YES;row[@"mapped"]=@(selected);row[@"connected"]=@YES;row[@"status"]=state;row[@"published"]=@(published);
-        if(sample){row[@"updated"]=sample[@"updated"];row[@"percent"]=sample[@"reading"][@"percent"];row[@"fresh"]=@(fresh);row[@"charging"]=sample[@"reading"][@"charging"]?:(BBGameControllerCategory(info[@"category"])?nil:@NO);row[@"full"]=sample[@"reading"][@"full"]?:@NO;row[@"approximate"]=sample[@"reading"][@"approximate"];}
+        if(sample){row[@"updated"]=sample[@"updated"];row[@"percent"]=sample[@"reading"][@"percent"];row[@"fresh"]=@(fresh);row[@"charging"]=sample[@"reading"][@"charging"];row[@"full"]=sample[@"reading"][@"full"]?:@NO;row[@"approximate"]=sample[@"reading"][@"approximate"];}
         if(BBGameControllerCategory(info[@"category"]))row[@"transport"]=@"Bluetooth";
         [rows addObject:row];
     }

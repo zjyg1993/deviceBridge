@@ -1,5 +1,7 @@
 #import <Foundation/Foundation.h>
 
+#define DBUSBSmartNativeStatusRequest @"status-native\n"
+
 @interface DBUSBSmart : NSObject
 @property BOOL enabled;
 @property(nonatomic, readonly) BOOL available;

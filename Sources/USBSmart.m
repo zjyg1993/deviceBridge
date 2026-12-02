@@ -126,7 +126,7 @@ static NSData *DBSmartServiceRequest(NSString *request, int seconds) {
 }
 
 static BOOL DBSmartServiceReady(void) {
-    NSData *reply = DBSmartServiceRequest(@"status\n", 2);
+    NSData *reply = DBSmartServiceRequest(DBUSBSmartNativeStatusRequest, 2);
     return [reply isEqual:[@"DeviceBridge USB SMART 1\n" dataUsingEncoding:NSASCIIStringEncoding]];
 }
 

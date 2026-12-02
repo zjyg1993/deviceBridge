@@ -2,6 +2,21 @@
 
 当前版本 **0.8.0 Preview**；项目现名 **DeviceBridge**。本页先列本轮新设备与限制，后附首批协议记录。
 
+## 2026 年 12 月补充
+
+以下为预览适配。只查询匹配 VID/PID、HID 集合和 Input / Output 长度的 USB 接收器，尚待 DeviceBridge 实机验证。
+
+| 设备或接收器族 | 2.4G 接收器 VID:PID | HID 匹配和读数 |
+| --- | --- | --- |
+| 狼蛛 F108 Pro | `05AC:024F` | 产品名须包含 F108 Pro，`FF60:0061`，32 字节，电量百分比 |
+| 狼蛛 / 前行者 SONiX、黑爵 AK820 Pro | `0C45:FEFE` / `0C45:FDFD` | `FF60:0061`，32 字节，电量百分比 |
+| 黑爵 AK820 MAX / 狼蛛 F87 Pro V2C | `0C45:FEFC` | `FF80:0001`，32 字节，电量百分比 |
+| Corsair K65 PLUS Wireless | `1B1C:2B07` | `FF42:0001`，64 字节，两次确认电量值 |
+| Corsair Dark Core RGB Pro SE、M75 Wireless、M65 RGB Ultra Wireless | `1B1C:1B7F` / `1BDC` / `1BA6` | 同上，显示 SLIPSTREAM 鼠标接收器 |
+| Keychron Nape Pro | `3434:D026` | `FF60:0061`，32 字节，确认轨迹球在线后读取百分比和充电状态 |
+
+协议参考 [Battery Hub v2.0.10 驱动表](https://github.com/battery-hub/battery-hub/blob/v2.0.10/src/main/hid/drivers/table.js)、[HaloBattery 协议记录](https://github.com/HeyOkay/HaloBattery/blob/main/docs/protocols.md#corsair-dark-core-rgb-pro-se) 和 [NapeBar 的 Link-KM 实测记录](https://github.com/takizawa122112-boop/NapeBar#verified-hardware)。
+
 ## 0.8.0：截至 2026 年 11 月的补充
 
 本轮检索截止 **2026-11-16**，增加下表的接收器入口和只读查询。文末 0.6.0 章节是首批实现记录；本节更新其中“ASUS / Corsair / 其他迈从尚未支持”的旧范围。**所有本轮设备均未在本项目完成实机验证**，即使参考项目已有用户验证，也只标为预览适配。
